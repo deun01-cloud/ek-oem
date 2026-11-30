@@ -1736,7 +1736,7 @@ window.addEventListener('message', function(ev){
       </div>
       <div style="display:flex;align-items:center;gap:10px;padding:9px 12px;background:var(--sf);border:1px solid var(--bd);border-radius:var(--r);margin-bottom:12px">
         <span style="font-size:12.5px;font-weight:600">USD 환율</span>
-        <input type="number" id="usd-rate" value="1350" min="100" max="9999" style="width:88px;border:1px solid var(--bd2);border-radius:7px;padding:5px 9px;font-size:13px;font-family:inherit" oninput="MGT.saveUsdRate(this.value);MGT.renderPurchase();if(MGT.renderBoard)MGT.renderBoard(false)">
+        <input type="number" id="usd-rate" value="1350" min="100" max="9999" style="width:88px;border:1px solid var(--bd2);border-radius:7px;padding:5px 9px;font-size:13px;font-family:inherit" oninput="MGT.saveUsdRate(this.value);MGT.renderPurchase();if(MGT.renderBoard)MGT.renderBoard(false);if(window.mgtRefreshSales)window.mgtRefreshSales()">
         <span style="font-size:12px;color:var(--mu)">원 / USD</span>
         <span style="font-size:12px;color:var(--mu);margin-left:4px" id="cn-preview"></span>
       </div>
@@ -2623,7 +2623,7 @@ window.addEventListener('message', function(ev){
   <div class="fg" style="margin-top:8px">
     <label style="display:flex;align-items:center;gap:6px"><span style="color:#7A4DB5">💰 받은 선금</span><span style="font-size:10px;color:var(--t3);font-weight:400">— 이 발주에 대해 실제로 받은 선금 총액. 청구 시 자동 차감됩니다.</span></label>
     <input class="fi" id="o_prepaidAmount" inputmode="numeric" placeholder="0 (없으면 비워두세요)"
-      oninput="this.value=this.value.replace(/[^0-9]/g,'').replace(/\B(?=(\d{3})+(?!\d))/g,',');if(typeof _updateOrdPrepaidHint==='function')_updateOrdPrepaidHint();">
+      oninput="var _v=this.value.replace(/[^0-9.]/g,''),_k=_v.indexOf('.'),_a=_k<0?_v:_v.slice(0,_k),_b=_k<0?'':'.'+_v.slice(_k+1).replace(/\./g,'').slice(0,2);this.value=_a.replace(/\B(?=(\d{3})+(?!\d))/g,',')+_b;if(typeof _updateOrdPrepaidHint==='function')_updateOrdPrepaidHint();">
     <div id="o_prepaidHint" style="margin-top:3px;font-size:10.5px;color:#7A4DB5;min-height:13px"></div>
   </div>
 
@@ -2967,7 +2967,8 @@ window.addEventListener('message', function(ev){
     <div id="printPreviewTitle" style="font-size:14px;font-weight:700">미리보기</div>
     <div style="display:flex;gap:8px">
       <button id="printPreviewEditBtn" onclick="_editFromPrintPreview()" style="padding:7px 14px;background:none;border:1px solid #7A4DB5;color:#7A4DB5;border-radius:6px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;display:none" title="추가/할인 행 입력, 비고 작성">✏️ 수정</button>
-      <button onclick="doPrint()" style="padding:7px 18px;background:var(--gold-lt);color:#fff;border:none;border-radius:6px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit">🖨 인쇄</button>
+      <button id="printPreviewSendBtn" onclick="_qtMarkSentFromPreview()" style="padding:7px 14px;background:#0B1F3A;color:#fff;border:none;border-radius:6px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;display:none" title="이 인보이스를 고객사에 보냈다고 기록하고, 보낸 내용 그대로 저장합니다">📤 고객사에 보냄 · 저장</button>
+      <button onclick="doPrint()" style="padding:7px 18px;background:var(--gold-lt);color:#fff;border:none;border-radius:6px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit">🖨 인쇄 / PDF 저장</button>
       <button onclick="closeM('mPrintPreview')" style="padding:7px 14px;background:none;border:1px solid var(--bdr);border-radius:6px;font-size:13px;cursor:pointer;font-family:inherit;color:var(--t2)">닫기</button>
     </div>
   </div>
@@ -8349,6 +8350,7 @@ function confirmOrdDoc(){
 // ── 인쇄 미리보기 헬퍼 ──
 // fileName: PDF로 저장할 때 사용할 파일명 (브라우저 인쇄→PDF 저장 시 document.title이 기본 파일명이 됨)
 function showPrintPreview(title, html, fileName){
+  try{ const _sb=document.getElementById('printPreviewSendBtn'); if(_sb){ _sb.style.display='none'; delete _sb.dataset.qid; } }catch(_){}
   document.getElementById('printPreviewTitle').textContent=title;
   document.getElementById('printPreviewContent').innerHTML=html;
   // 파일명을 모달의 dataset에 보관 → doPrint에서 사용
@@ -9902,9 +9904,26 @@ function renderCommercialInvoiceHtml(v){
   const ciNo=v.ciNo||('EK-CI-'+String(v.issuedAt||'').replace(/-/g,'')+'-001');
   // 결제조건: 발주 건 = 50/50, 발주 없는 건(개발비·샘플비) = 100% 선결제
   const isOrder=!!(v.ordId||(v.ordNo&&!String(v.ordNo).startsWith('STOCK-')));
-  const pays=isOrder
-    ? [['1st Payment','50% advance deposit upon order confirmation (T/T)',_r2(total*0.5)],['2nd Payment','50% balance within 7 days after receipt of goods (T/T)',_r2(total-_r2(total*0.5))]]
-    : [['Payment','100% T/T in advance',total]];
+  // 🌏 [2026-11-30] 실제 입금(선금·중도금 / 잔금·전액)을 반영 — 선금 %는 원자재마다 달라 견적 선금 % 또는 받은 선금 비율로
+  const _f2=n=>(+n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const _pv=(v.payments||[]).map(p=>({t:p.type||'잔금', usd:p.usd!=null?+p.usd:_r2((+p.amount||0)/rate)}));
+  const _first=_r2(_pv.filter(p=>p.t==='선금'||p.t==='중도금').reduce((s,p)=>s+p.usd,0));
+  const _rest=_r2(_pv.filter(p=>!(p.t==='선금'||p.t==='중도금')).reduce((s,p)=>s+p.usd,0));
+  const _ordObj=isOrder&&typeof orders!=='undefined'?orders.find(o=>String(o.id)===String(v.ordId)):null;
+  const _qo=_ordObj&&typeof _ordQuote==='function'?_ordQuote(_ordObj):null;
+  const _bal=(_qo&&_qtIntlOf(_qo).balance)||'Remaining balance within 7 days after receipt of goods (T/T)';
+  const _pct=(_qo&&+_qo.prepayPct>0&&+_qo.prepayPct<100)?+_qo.prepayPct:((total>0&&_first>0)?Math.round(_first/total*100):50);
+  let pays;
+  if(isOrder){
+    const _f=_first>0?_first:_r2(total*_pct/100), _b=_r2(total-_f);
+    pays=[['1st Payment',_pct+'% advance deposit'+(_first>0?' — RECEIVED':' upon order confirmation (T/T)'),_f],
+          ['Balance Due',_bal+((_rest>0&&_rest>=_b)?' — RECEIVED':'')+(_first>0?'  ['+_f2(total)+' − '+_f2(_f)+']':''),_b]];
+  } else pays=[['Payment','100% T/T in advance'+((total>0&&paid>=total)?' — RECEIVED':''),total]];
+  // 출고 전 발주(선금 단계) = PROFORMA INVOICE, 출고 후·발주 없는 건 = COMMERCIAL INVOICE
+  const _ciTitle=(isOrder&&_ordObj&&!['확정','출고완료','완료'].includes(_ordObj.status))?'PROFORMA INVOICE':'COMMERCIAL INVOICE';
+  const _qv=_qo || ((v.quoteId!=null&&typeof quotes!=='undefined')?quotes.find(q=>String(q.id)===String(v.quoteId)):null);
+  const _QI=_qv?_qtIntlOf(_qv):{}, _QB=_QI.buyer||{};
+  const _unitOf=desc=>{ if(!_qv) return 'PCS'; const r=(_qv.rows||[]).find(x=>x&&((x.nameEn&&String(desc).startsWith(x.nameEn))||(x.name&&String(desc).startsWith(x.name)))); return (r&&r.unit)||(/FEE$/i.test(String(desc).trim())?'LOT':'PCS'); };
   const th='padding:6px 8px;background:'+NAVY+';color:#fff;font-size:8.5pt;font-weight:700;text-align:center';
   const sec=t=>'<div style="background:'+NAVY+';color:#fff;font-size:8.5pt;font-weight:700;padding:4px 10px;margin-top:10px">'+t+'</div>';
   const kv=(k,val)=>'<tr><td style="background:'+LIGHT+';color:'+GREY+';font-weight:700;font-size:8.5pt;padding:4px 10px;width:130px">'+k+'</td><td style="background:'+LIGHT+';padding:4px 10px">'+val+'</td></tr>';
@@ -9913,7 +9932,7 @@ function renderCommercialInvoiceHtml(v){
   for(let i=0;i<nRows;i++){ const r=rows[i];
     body+='<tr style="background:'+(i%2?'#FAFAFA':'#fff')+'"><td style="text-align:center;padding:5px;border-bottom:1px solid '+LINE+'">'+(i+1)+'</td>'
       +'<td style="padding:5px 8px;border-bottom:1px solid '+LINE+'">'+(r?esc(r.desc):'')+'</td>'
-      +'<td style="text-align:center;padding:5px;border-bottom:1px solid '+LINE+'">'+(r?'PCS':'')+'</td>'
+      +'<td style="text-align:center;padding:5px;border-bottom:1px solid '+LINE+'">'+(r?esc(_unitOf(r.desc)):'')+'</td>'
       +'<td style="text-align:right;padding:5px 8px;border-bottom:1px solid '+LINE+'">'+(r?r.qty.toLocaleString():'')+'</td>'
       +'<td style="text-align:right;padding:5px 8px;border-bottom:1px solid '+LINE+'">'+(r?r.price.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}):'')+'</td>'
       +'<td style="text-align:right;padding:5px 8px;border-bottom:1px solid '+LINE+'">'+(r?_r2(r.qty*r.price).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}):'')+'</td></tr>'; }
@@ -9922,18 +9941,18 @@ function renderCommercialInvoiceHtml(v){
   const logo='<div style="font-family:Arial,sans-serif;font-size:26pt;font-weight:500;color:#1E1E22;letter-spacing:2px;display:flex;align-items:center;gap:8px">EK<span style="display:inline-block;width:14px;height:14px;background:#3B6EE6;transform:rotate(45deg) scaleX(.75)"></span>INT</div>';
   return '<div style="font-family:Arial,\'Noto Sans KR\',sans-serif;max-width:820px;margin:0 auto;padding:18px;color:#111827;font-size:9.5pt">'
     +'<div style="display:flex;justify-content:space-between;align-items:flex-start">'+logo
-    +'<div style="text-align:right"><div style="font-size:19pt;font-weight:700;color:'+NAVY+'">COMMERCIAL INVOICE</div>'
+    +'<div style="text-align:right"><div style="font-size:19pt;font-weight:700;color:'+NAVY+'">'+_ciTitle+'</div>'
     +'<div style="font-weight:700;margin-top:4px">Invoice No.&nbsp; '+esc(ciNo)+'</div>'
     +'<div style="color:'+GREY+'">Invoice Date&nbsp; '+esc(dateStr)+'</div>'
     +'<div style="color:'+GREY+'">Order No.&nbsp; '+esc(isOrder?v.ordNo:'—')+'</div></div></div>'
     +'<div style="height:3px;background:'+GOLD+';margin:8px 0 6px"></div>'
     +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">'
     +'<div>'+sec('SELLER / EXPORTER')+'<div style="background:'+LIGHT+';padding:6px 10px;line-height:1.7"><b style="color:'+NAVY+'">EK INT (이케이 아이엔티)</b><br>EK Building, 24-8, Nonhyeon-ro 26-gil, Gangnam-gu, Seoul, Republic of Korea<br>Tel +82-70-4141-0097 · sales@ek-jewelry.com<br>Attn. Dongwon Eun, Director</div></div>'
-    +'<div>'+sec('BUYER / CONSIGNEE')+'<div style="background:'+LIGHT+';padding:6px 10px;line-height:1.7"><b>'+esc(cl&&cl.name||v.vendor)+'</b><br>Address:&nbsp; ______________________<br>Tel / Email:&nbsp; '+esc([cl&&cl.phone,cl&&cl.email].filter(Boolean).join(' / ')||'______________________')+'<br>Attn.:&nbsp; '+esc(cl&&cl.contact||'______________________')+'</div></div></div>'
+    +'<div>'+sec('BUYER / CONSIGNEE')+'<div style="background:'+LIGHT+';padding:6px 10px;line-height:1.7"><b>'+esc(_QB.company||cl&&cl.name||v.vendor)+'</b><br>Address:&nbsp; '+esc(_QB.address||'______________________')+'<br>Tel / Email:&nbsp; '+esc(_QB.tel||[cl&&cl.phone,cl&&cl.email].filter(Boolean).join(' / ')||'______________________')+'<br>Attn.:&nbsp; '+esc(_QB.attn||cl&&cl.contact||'______________________')+'</div></div></div>'
     +sec('SHIPPING DETAILS')+'<table style="width:100%;border-collapse:collapse;font-size:9.5pt">'
-    +'<tr>'+['Port of Loading','Incheon, Korea','Port of Destination','______________'].map((x,i)=>'<td style="background:'+LIGHT+';padding:4px 10px;'+(i%2?'':'color:'+GREY+';font-weight:700;font-size:8.5pt')+'">'+x+'</td>').join('')+'</tr>'
-    +'<tr>'+['Transport Method','Air','Incoterms','FOB'].map((x,i)=>'<td style="background:'+LIGHT+';padding:4px 10px;'+(i%2?'':'color:'+GREY+';font-weight:700;font-size:8.5pt')+'">'+x+'</td>').join('')+'</tr>'
-    +'<tr>'+['Country of Origin','Republic of Korea','Currency','USD'].map((x,i)=>'<td style="background:'+LIGHT+';padding:4px 10px;'+(i%2?'':'color:'+GREY+';font-weight:700;font-size:8.5pt')+'">'+x+'</td>').join('')+'</tr></table>'
+    +'<tr>'+['Port of Loading',esc(_QI.pol||'Incheon, Korea'),'Port of Destination',esc(_QI.pod||'______________')].map((x,i)=>'<td style="background:'+LIGHT+';padding:4px 10px;'+(i%2?'':'color:'+GREY+';font-weight:700;font-size:8.5pt')+'">'+x+'</td>').join('')+'</tr>'
+    +'<tr>'+['Transport Method',esc(_QI.transport||'Air'),'Incoterms',esc(_QI.incoterms||'FOB')].map((x,i)=>'<td style="background:'+LIGHT+';padding:4px 10px;'+(i%2?'':'color:'+GREY+';font-weight:700;font-size:8.5pt')+'">'+x+'</td>').join('')+'</tr>'
+    +'<tr>'+['Country of Origin',esc(_QI.origin||'Republic of Korea'),'Currency','USD'].map((x,i)=>'<td style="background:'+LIGHT+';padding:4px 10px;'+(i%2?'':'color:'+GREY+';font-weight:700;font-size:8.5pt')+'">'+x+'</td>').join('')+'</tr></table>'
     +'<table style="width:100%;border-collapse:collapse;font-size:9.5pt;margin-top:10px"><thead><tr><th style="'+th+';width:36px">No.</th><th style="'+th+'">Description of Goods</th><th style="'+th+';width:50px">Unit</th><th style="'+th+';width:60px">Qty</th><th style="'+th+';width:100px">Unit Price (USD)</th><th style="'+th+';width:110px">Amount (USD)</th></tr></thead><tbody>'
     +body+totRow('Subtotal',f2(total))+totRow('Freight','')+totRow('Insurance','')+totRow('TOTAL AMOUNT (USD)',f2(total),true)
     +(paid>0?totRow('Less: Payment received',' −'+f2(paid))+totRow('BALANCE DUE (USD)',f2(_r2(total-paid)),true):'')
@@ -15776,7 +15795,7 @@ async function pullFromNotion(opts){
 
     // 각 테이블 매핑
     samples       = _skSmp ? samples : mergeRows(smpRows,  samples,        mapNotionSample,    ['imgs','sourceDoc','cadFiles','refs','aiParsed','dueHistory'], '샘플',     notionCfg.smpDb);
-    orders        = _skOrd ? orders : mergeRows(ordRows,  orders,         mapNotionOrder,     ['files','rows','aiParsed','memoList','shipHistory','prepaidAmount','prepayPct'], '발주',     notionCfg.ordDb);
+    orders        = _skOrd ? orders : mergeRows(ordRows,  orders,         mapNotionOrder,     ['files','rows','aiParsed','memoList','shipHistory','prepaidAmount','prepayPct','quoteId','quoteNo'], '발주',     notionCfg.ordDb);
     procItems     = mergeRows(procRows, procItems,      mapNotionProc,      ['orderId'], '공정',     notionCfg.procDb);
     proposals     = mergeRows(propRows, proposals,      mapNotionProposal,  ['images','productId'], '영업제안', notionCfg.propDb);
     clients       = mergeRows(cliRows,  clients,        mapNotionClient,    ['files'], '고객사',   notionCfg.clientDb);
@@ -36608,6 +36627,12 @@ function toggleOrdComplete(){
     );
     return;
   }
+  // 🌏 해외 발주: 선금 때 거래명세서를 이미 만들었으면 새 명세서 없이 출고만 기록 (이중 청구 방지)
+  if(_ordIsUsd(o) && _ordUsdInvoice(o)){
+    showConfirm('이 해외 발주는 선금이 들어올 때 거래명세서를 이미 만들었어요. 새 명세서 없이 출고완료만 기록할까요? (잔금은 그 명세서에 입금으로 추가)',
+      ()=>_ordShipOnly(o), '🌏 해외 발주 출고완료', '📦', '출고만 기록', 'blu');
+    return;
+  }
   // 출고완료 → 거래명세서 작성 모달을 연다 (각 품목의 "잔량"만큼 미리 채움)
   // 잔량 = 발주수량 − 이미 출고한 누적량(shipLog 합계)
   // 거기서 수량 조정·품목 삭제/추가 후 [발행]하면:
@@ -36657,7 +36682,7 @@ function _ordReadForm(){
     memo:memoList.map(n=>(n.checked?'[✓] ':'[ ] ')+n.text).join('\n'), memoList,
     rows:(ordRowsBuf||[]).map(r=>{const {_expanded,...rest}=r;return rest;}), files:JSON.parse(JSON.stringify(ordFileBuf||[])),
     status:normalizeOrderStatus(gv('o_status')||'의뢰')};
-  const _pa=(gv('o_prepaidAmount')||'').replace(/[^0-9]/g,''); f.prepaidAmount=(isFinite(+_pa)&&+_pa>0)?+_pa:0;
+  const _pa=(gv('o_prepaidAmount')||'').replace(/[^0-9.]/g,''); f.prepaidAmount=(isFinite(+_pa)&&+_pa>0)?+_pa:0;
   const _pp=gv('o_prepayPct'); if(_pp!==''&&_pp!=null&&isFinite(+_pp)&&+_pp>0&&+_pp<=100) f.prepayPct=+_pp;
   return f;
 }
@@ -36759,10 +36784,18 @@ async function saveOrd(forceOverwrite){
   // 📌 받은 선금 금액 (견적 이관/직접 입력). 청구 시 자동 차감의 기준이 됨.
   //    명시적으로 0을 넣어, 수정 시 {...prev,...obj} 병합에서 옛 값이 남지 않도록 한다.
   {
-    const _paRaw = (gv('o_prepaidAmount')||'').replace(/[^0-9]/g,'');
+    const _paRaw = (gv('o_prepaidAmount')||'').replace(/[^0-9.]/g,'');
     const _paN = +_paRaw;
     obj.prepaidAmount = (isFinite(_paN) && _paN > 0) ? _paN : 0;
   }
+  // 🔗 견적에서 이관한 새 발주: 견적 연결 저장 (해외 인보이스·선금·손익 연결 기준). 같은 고객사·2시간 안만 인정
+  try{
+    const _tq = window._transferFromQuote;
+    if(!gv('o_id') && _tq && _tq.quoteId!=null && (Date.now()-(+_tq.at||0))<7200000 && String(_tq.vendor||'').trim()===String(obj.vendor||gv('o_vendor')||'').trim()){
+      obj.quoteId = _tq.quoteId; obj.quoteNo = _tq.quoteNo || '';
+      window._transferFromQuote = null;
+    }
+  }catch(_){}
   // 진행 상태 + 출고완료일 (5단계: 의뢰/제작중/수정중/확정/취소보류)
   const newStatus = normalizeOrderStatus(gv('o_status') || '의뢰');
   obj.status = newStatus;
@@ -40510,7 +40543,7 @@ function vQuotes(c){
                 <td style="font-size:11.5px;color:var(--t2)">${q.issuedAt||'-'}</td>
                 <td><b>${q.vendor||'-'}</b>${q.cliManager?'<br><span class="csub">'+q.cliManager+'</span>':''}</td>
                 <td style="font-size:12px;color:var(--t2)">${q.subject||'-'}</td>
-                <td style="text-align:right;font-weight:700;font-size:12.5px">₩${(+q.total||0).toLocaleString()}</td>
+                <td style="text-align:right;font-weight:700;font-size:12.5px">₩${(+q.total||0).toLocaleString()}${_qtIsUsd(q)?`<div style="font-size:10.5px;color:var(--blu);font-weight:700" title="해외 견적 (USD)">${_usdFmt(_qtTotalUsdOf(q))}${(_qtIntlOf(q).sent||[]).length?' · 📤':''}</div>`:''}</td>
                 <td style="font-size:11.5px;color:${expired?'var(--red)':expiringSoonRow?'var(--org)':'var(--t2)'}">${q.validUntil||'-'}${expired?' <span style="font-size:10px;font-weight:600">(만료)</span>':expiringSoonRow?` <span style="font-size:10px;font-weight:600">(D-${daysLeft})</span>`:''}</td>
                 <td>${qtStatusChip(q.status)}</td>
                 <td style="text-align:center;white-space:nowrap" onclick="event.stopPropagation()">
@@ -40578,6 +40611,385 @@ function _renderQtFilePrev(){
     </span>`;
   }).join('');
 }
+// ════════════════════════════════════════════════
+// 🌏 해외(USD) 견적 = PROFORMA INVOICE (DW 2026-11-30)
+//   · 견적서 '거래 구분'에서 해외를 고르면: 단가 USD, 부가세 없음, 바이어·받는 곳·선적 정보 입력.
+//     고객사 등록 없이 견적서 안에서 바로 입력한다(아직 고객이 될지 모르므로).
+//   · 저장: 행 unitPrice = 달러, 공급가·합계 = 원화 환산(KPI·수주 금액 집계용), totalUsd = 달러 합계.
+//     해외 정보(intl)는 q.intl + 품목JSON 첫 행 _intl 에 함께 저장 → 노션 백업에도 남음.
+//   · 출력: DW 기존 양식(EK_Invoice_20261019-001_Rev1) 1쪽. 2쪽 제품 확인서는 넣지 않음.
+//   · '📤 고객사에 보냄 · 저장': 보낸 인보이스를 그대로 HTML로 R2에 저장하고 이력(intl.sent)에 남김.
+//     번호 EK-CI-YYYYMMDD-NNN, 보낸 뒤 내용이 바뀌면 다음 보냄은 Rev.n
+//   · 해외 견적은 제품DB 출고단가(원화)를 건드리지 않음.
+// ════════════════════════════════════════════════
+let _qtCur='KRW', _qtRate=0, _qtIntlBuf={};
+const QT_INTL_DEFAULTS = { pol:'Qingdao, China', transport:'Air', incoterms:'FOB Qingdao', origin:'China',
+  balance:'Remaining balance within 7 days after receipt of goods (T/T)' };
+function _qtIntlOf(q){
+  if(!q) return {};
+  if(q.intl && typeof q.intl==='object') return q.intl;
+  const r=(q.rows||[]).find(x=>x && x._intl && typeof x._intl==='object');
+  return r ? r._intl : {};
+}
+function _qtIsUsd(q){ if(!q) return false; if(q.cur==='USD') return true; if(q.cur==='KRW') return false; return _qtIntlOf(q).cur==='USD'; }
+function _qtMoney(n){ return _qtCur==='USD' ? _usdFmt(n) : '₩'+Math.round(+n||0).toLocaleString(); }
+function _qtSaleKrw(r){ const u=+(r&&r.unitPrice)||0; return _qtCur==='USD' ? Math.round(u*(_qtRate||_invDefaultRate())) : u; }
+function _qtExtrasUsd(intl){ return _r2((+(intl&&intl.freight)||0)+(+(intl&&intl.insurance)||0)); }
+function _qtGoodsUsd(rows){ return _r2((rows||[]).reduce((s,r)=>s+(r&&String(r.name||'').trim()?(+r.qty||0)*(+r.unitPrice||0):0),0)); }
+function _qtTotalUsdBuf(){ return _r2(_qtGoodsUsd(_qtRowsBuf)+_qtExtrasUsd(_qtIntlBuf)); }
+function _qtTotalUsdOf(q){ if(!q) return 0; return _r2(_qtGoodsUsd(q.rows)+_qtExtrasUsd(_qtIntlOf(q))); }
+function _qtFormatPrepayUsd(pct, total){
+  const p=+pct, t=+total||0;
+  if(!p || p<0 || p>100 || t<=0) return null;
+  const a=_r2(t*p/100);
+  if(p===100) return `선금 100% (${_usdFmt(a)}) — 전액 선금`;
+  return `선금 ${p}% (${_usdFmt(a)}), 잔금 ${100-p}% (${_usdFmt(_r2(t-a))})`;
+}
+function _qtEsc(x){ return String(x==null?'':x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;'); }
+
+// 국내 ↔ 해외 전환 (입력 중인 단가는 환율로 바꿔 줌)
+function _qtSetCur(v){
+  v = v==='USD' ? 'USD' : 'KRW';
+  if(v===_qtCur) return;
+  _qtReadIntlForm();
+  const rate=+_qtRate>0?+_qtRate:_invDefaultRate();
+  let converted=0;
+  _qtRowsBuf.forEach(r=>{ const u=+r.unitPrice||0; if(!u) return; converted++;
+    r.unitPrice = v==='USD' ? _r2(u/rate) : Math.round(u*rate); });
+  const paEl=document.getElementById('qt_prepaidAmount');
+  if(paEl && paEl.value){ const n=+String(paEl.value).replace(/[^0-9.]/g,'')||0;
+    paEl.value = n ? (v==='USD' ? _r2(n/rate).toLocaleString('en-US',{maximumFractionDigits:2}) : Math.round(n*rate).toLocaleString()) : ''; }
+  _qtCur=v;
+  if(v==='USD'){
+    _qtIntlBuf = Object.assign({}, QT_INTL_DEFAULTS, _qtIntlBuf, {cur:'USD', rate});
+    if(!(_qtIntlBuf.buyer && _qtIntlBuf.buyer.company)){
+      const vn=(document.getElementById('qt_vendor')?.value||'').trim();
+      if(vn){ _qtIntlBuf.buyer=Object.assign({}, _qtIntlBuf.buyer||{}, {company:vn}); }
+    }
+    if(_qtIntlBuf.same===undefined) _qtIntlBuf.same=true;
+  }
+  _qtRefreshCurUi();
+  if(converted) showToast(v==='USD'?`🌏 해외 견적 — 단가 ${converted}건을 환율 ${rate.toLocaleString()}원으로 달러 환산했어요`:`국내 견적 — 단가 ${converted}건을 원화로 환산했어요`,'var(--blu)',3500);
+}
+function _qtRefreshCurUi(){
+  const usd=_qtCur==='USD';
+  const sel=document.getElementById('qt_cur'); if(sel){ sel.value=_qtCur; sel.style.color=usd?'var(--blu)':''; sel.style.fontWeight=usd?'700':''; }
+  const vw=document.getElementById('qt_vatWrap'); if(vw) vw.style.display=usd?'none':'flex';
+  const vc=document.getElementById('qt_vatIncluded'); if(vc) vc.checked=!usd;
+  const ib=document.getElementById('qt_intlBox'); if(ib) ib.innerHTML=usd?_qtIntlBoxHtml():'';
+  const pc=document.getElementById('qt_prepaidCur'); if(pc) pc.textContent=usd?' · USD':'';
+  const pb=document.getElementById('qt_previewBtn'); if(pb) pb.textContent=usd?'📄 인보이스 미리보기':'PDF 미리보기';
+  const ra=document.getElementById('qt_rowsArea'); if(ra) ra.innerHTML=_renderQtRows();
+  _qtRowsBuf.forEach((_,i)=>_updateQtRowCalc(i));
+  _updateQtTotals();
+}
+function _qtOnRateChange(v){
+  const n=+v; if(!(n>0)) return;
+  _qtRate=n; _qtIntlBuf.rate=n;
+  try{ localStorage.setItem('ek_mgt_usd_rate', String(n)); }catch(_){}
+  _qtRowsBuf.forEach((_,i)=>_updateQtRowCalc(i));
+}
+function _qtIntlBoxHtml(){
+  const I=Object.assign({}, QT_INTL_DEFAULTS, _qtIntlBuf||{});
+  const b=I.buyer||{}, c=I.ship||{}, same=I.same!==false;
+  const f=(id,val,ph,extra)=>`<input class="fi" id="${id}" value="${_qtEsc(val||'')}" placeholder="${_qtEsc(ph||'')}" oninput="_qtReadIntlForm()" style="font-size:11.5px;padding:5px 7px${extra?';'+extra:''}">`;
+  const lab=t=>`<div style="font-size:10px;color:var(--t3);margin-bottom:2px">${t}</div>`;
+  const party=(pre,o)=>`<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+      <div>${lab('Company')}${f(pre+'Company',o.company,'Company name (English)')}</div>
+      <div>${lab('Attn.')}${f(pre+'Attn',o.attn,'Mr. / Ms.')}</div>
+      <div style="grid-column:1/-1">${lab('Address')}${f(pre+'Address',o.address,'Street, City, Postal code, Country')}</div>
+      <div style="grid-column:1/-1">${lab('Tel / Email')}${f(pre+'Tel',o.tel,'Tel +.. · email')}</div>
+    </div>`;
+  const sent=(I.sent||[]); const last=sent[sent.length-1];
+  return `<div style="margin-top:10px;padding:10px 12px;border:1px solid rgba(60,108,170,.35);background:rgba(60,108,170,.05);border-radius:7px">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap">
+      <div style="font-size:12px;font-weight:700;color:var(--blu)">🌏 해외 인보이스 정보 <span style="font-weight:400;color:var(--t3);font-size:10.5px">— PROFORMA INVOICE에 그대로 나갑니다 (영문으로 입력)</span></div>
+      <div style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--t2)">환율 ₩<input class="fi" id="qi_rate" type="number" step="any" value="${+_qtRate||''}" oninput="_qtOnRateChange(this.value)" style="width:80px;font-size:11.5px;padding:4px 6px;text-align:right" title="원가·마진 계산과 원화 집계에만 씀 (인보이스엔 안 나감)">/ USD</div>
+    </div>
+    ${last?`<div style="font-size:10.5px;color:var(--t2);margin-bottom:8px">인보이스 번호 <b style="font-family:monospace">${_qtEsc(last.piNo)}</b>${last.rev?` (Rev.${last.rev})`:''} · 마지막 보냄 ${_qtEsc(String(last.at||'').slice(0,10))}</div>`:''}
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+      <div><div style="font-size:11px;font-weight:700;color:var(--t2);margin-bottom:4px">BUYER / BILL TO</div>${party('qi_b',b)}</div>
+      <div><div style="font-size:11px;font-weight:700;color:var(--t2);margin-bottom:4px;display:flex;align-items:center;gap:8px">CONSIGNEE / SHIP TO
+          <label style="font-weight:400;font-size:10.5px;display:flex;align-items:center;gap:3px;cursor:pointer;margin:0"><input type="checkbox" id="qi_same" ${same?'checked':''} onchange="_qtReadIntlForm();document.getElementById('qi_shipWrap').style.display=this.checked?'none':'block'">바이어와 같음</label></div>
+        <div id="qi_shipWrap" style="display:${same?'none':'block'}">${party('qi_s',c)}</div>
+      </div>
+    </div>
+    <div style="font-size:11px;font-weight:700;color:var(--t2);margin:10px 0 4px">SHIPPING DETAILS</div>
+    <div style="display:grid;grid-template-columns:repeat(5,1fr);gap:6px">
+      <div>${lab('Port of Loading')}${f('qi_pol',I.pol,'Qingdao, China')}</div>
+      <div>${lab('Port of Destination')}${f('qi_pod',I.pod,'City, Country')}</div>
+      <div>${lab('Transport')}${f('qi_transport',I.transport,'Air / Sea')}</div>
+      <div>${lab('Incoterms')}${f('qi_incoterms',I.incoterms,'FOB Qingdao')}</div>
+      <div>${lab('Country of Origin')}${f('qi_origin',I.origin,'China')}</div>
+    </div>
+    <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:6px;margin-top:8px">
+      <div>${lab('잔금 조건 (Balance Due) — 선금 %는 아래 결제 조건 칸')}${f('qi_balance',I.balance,QT_INTL_DEFAULTS.balance)}</div>
+      <div>${lab('Freight (USD)')}<input class="fi" id="qi_freight" type="number" step="any" value="${I.freight||''}" oninput="_qtReadIntlForm();_updateQtTotals()" placeholder="0" style="font-size:11.5px;padding:5px 7px;text-align:right"></div>
+      <div>${lab('Insurance (USD)')}<input class="fi" id="qi_insurance" type="number" step="any" value="${I.insurance||''}" oninput="_qtReadIntlForm();_updateQtTotals()" placeholder="0" style="font-size:11.5px;padding:5px 7px;text-align:right"></div>
+    </div>
+    <div style="margin-top:6px">${lab('인보이스 하단 메모 (예: Revised for quantity adjustment 1,000 → 948 sets)')}${f('qi_note',I.note,'선택 입력')}</div>
+  </div>`;
+}
+function _qtIntlRowHtml(r,i){
+  const u=r.unit||'PCS';
+  return `<div style="display:grid;grid-template-columns:30px 1fr 90px;gap:4px;align-items:center;font-size:10.5px;background:rgba(60,108,170,.06);border-radius:4px;padding:4px 6px;margin-top:4px">
+    <div style="text-align:center;font-size:10px" title="인보이스 표기">🌏</div>
+    <input class="fi" value="${_qtEsc(r.nameEn||'')}" oninput="_qtRowsBuf[${i}].nameEn=this.value" placeholder="인보이스 영문 품명 (비우면 품명 그대로) — 예: NECKLACE (Without Pendant)" style="font-size:11px;padding:3px 6px">
+    <select class="fs" onchange="_qtRowsBuf[${i}].unit=this.value" style="font-size:11px;padding:3px 4px">${['PCS','SET','PAIR','LOT'].map(x=>`<option ${x===u?'selected':''}>${x}</option>`).join('')}</select>
+  </div>`;
+}
+function _qtReadIntlForm(){
+  if(!document.getElementById('qi_pol')) return _qtIntlBuf;
+  const g=id=>{ const el=document.getElementById(id); return el?String(el.value||'').trim():''; };
+  const party=pre=>({company:g(pre+'Company'), attn:g(pre+'Attn'), address:g(pre+'Address'), tel:g(pre+'Tel')});
+  const sameEl=document.getElementById('qi_same');
+  Object.assign(_qtIntlBuf, {
+    cur:'USD', rate:+_qtRate||_invDefaultRate(),
+    buyer:party('qi_b'), same: sameEl?!!sameEl.checked:true, ship:party('qi_s'),
+    pol:g('qi_pol'), pod:g('qi_pod'), transport:g('qi_transport'), incoterms:g('qi_incoterms'), origin:g('qi_origin'),
+    balance:g('qi_balance'), freight:_r2(+g('qi_freight')||0), insurance:_r2(+g('qi_insurance')||0), note:g('qi_note'),
+  });
+  return _qtIntlBuf;
+}
+function _qtPrepaidInput(el){
+  if(_qtCur==='USD'){ let v=el.value.replace(/[^0-9.]/g,''); const k=v.indexOf('.'); if(k>=0) v=v.slice(0,k+1)+v.slice(k+1).replace(/\./g,''); el.value=v; return; }
+  el.value=el.value.replace(/[^0-9]/g,'').replace(/\B(?=(\d{3})+(?!\d))/g,',');
+}
+// 고객사를 고르면: 그 업체의 이전 해외 견적 → 바이어·선적 정보 불러오기 / 해외 명세서 이력 → 해외로 전환
+function _qtOnVendorChange(name){
+  name=String(name||'').trim(); if(!name) return;
+  const k=(typeof _vendorGrpKey==='function')?_vendorGrpKey(name):name;
+  const same=q=>q && ((typeof _vendorGrpKey==='function')?_vendorGrpKey(q.vendor||'')===k:(q.vendor||'')===name);
+  const curId=String(document.getElementById('qt_id')?.value||'');
+  const prev=quotes.filter(q=>String(q.id)!==curId && same(q) && _qtIsUsd(q))
+    .sort((a,b)=>String(b.issuedAt||'').localeCompare(String(a.issuedAt||''))||(+b.id-+a.id))[0];
+  const usdHist = prev || (typeof _invLastCurFor==='function' && _invLastCurFor(name)==='USD');
+  if(!usdHist) return;
+  if(_qtCur!=='USD') _qtSetCur('USD'); else _qtReadIntlForm();
+  if(prev){
+    const P=_qtIntlOf(prev);
+    if(!(_qtIntlBuf.buyer && _qtIntlBuf.buyer.address)){
+      ['buyer','ship','same','pol','pod','transport','incoterms','origin','balance'].forEach(f=>{ if(P[f]!==undefined) _qtIntlBuf[f]=JSON.parse(JSON.stringify(P[f])); });
+      const ib=document.getElementById('qt_intlBox'); if(ib) ib.innerHTML=_qtIntlBoxHtml();
+      showToast(`🌏 ${name} — 이전 해외 견적(${prev.no||''})의 바이어·선적 정보를 불러왔어요`,'var(--blu)',3500);
+    }
+  } else showToast(`🌏 ${name}은(는) 해외 명세서 이력이 있어 해외(USD) 견적으로 바꿨어요`,'var(--blu)',3500);
+}
+function _renderQtTotalsBoxUsd(){
+  const rate=+_qtRate||_invDefaultRate();
+  const goods=_qtGoodsUsd(_qtRowsBuf), extra=_qtExtrasUsd(_qtIntlBuf), total=_r2(goods+extra);
+  const goodsKrw=Math.round(goods*rate);
+  const totalProdCost=_qtRowsBuf.reduce((s,r)=>s+(+r.qty||0)*calcProdCost(r),0);
+  const totalCnCost=_qtRowsBuf.reduce((s,r)=>s+(+r.qty||0)*(+r.cnPrice||0)*QUOTE_CN_RATE,0);
+  const m=goodsKrw-totalProdCost, mp=goodsKrw>0?Math.round(m/goodsKrw*100):0;
+  const mc=m<0?'var(--red)':mp<20?'var(--org)':'var(--grn)';
+  return `
+    <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px;margin-bottom:10px">
+      <div><div style="font-size:10.5px;color:var(--t3)">Subtotal (품목)</div><div style="font-size:14px;font-weight:600">${_usdFmt(goods)}</div></div>
+      <div><div style="font-size:10.5px;color:var(--t3)">Freight · Insurance</div><div style="font-size:14px;font-weight:600">${extra?_usdFmt(extra):'-'}</div><div style="font-size:9.5px;color:var(--t3)">부가세 없음 (수출)</div></div>
+      <div><div style="font-size:10.5px;color:var(--blu);font-weight:600">TOTAL (USD) — 고객 표시</div><div style="font-size:18px;font-weight:700;color:var(--blu)">${_usdFmt(total)}</div><div style="font-size:10px;color:var(--t3)">≈ ₩${Math.round(total*rate).toLocaleString()} (환율 ${rate.toLocaleString()})</div></div>
+    </div>
+    <div style="border-top:1px dashed var(--bdr);padding-top:8px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:14px">
+      <div><div style="font-size:10.5px;color:var(--t3)">🔒 입고원가 합계</div><div style="font-size:13px;font-weight:600;font-family:monospace">₩${Math.round(totalCnCost).toLocaleString()}</div></div>
+      <div><div style="font-size:10.5px;color:var(--t3)">🔒 생산원가 합계</div><div style="font-size:13px;font-weight:600;font-family:monospace">₩${totalProdCost.toLocaleString()}</div></div>
+      <div><div style="font-size:10.5px;color:${mc};font-weight:600">🔒 예상 마진 (원화 환산 품목가-생산원가)</div><div style="font-size:14px;font-weight:700;color:${mc};font-family:monospace">₩${m.toLocaleString()} ${goodsKrw>0?`(${mp}%)`:''}</div></div>
+    </div>`;
+}
+function _qtRowsWithIntl(isUsd){
+  const rows=_qtRowsBuf.map(r=>{ const o={...r}; delete o._intl; return o; });
+  if(isUsd && rows.length) rows[0]._intl=JSON.parse(JSON.stringify(Object.assign({}, _qtIntlBuf, {cur:'USD'})));
+  return rows;
+}
+// 인보이스 번호 EK-CI-YYYYMMDD-NNN — 거래명세서 CI 번호와 겹치지 않게 함께 셈
+function _qtNextPiNo(dateStr){
+  const d=String(dateStr||toLocalDateStr(new Date())).slice(0,10).replace(/-/g,'');
+  const pre='EK-CI-'+d+'-'; let mx=0;
+  const see=c=>{ c=String(c||''); if(c.startsWith(pre)){ const n=parseInt(c.slice(pre.length),10); if(n>mx) mx=n; } };
+  (typeof invoiceHistory!=='undefined'?invoiceHistory:[]).forEach(v=>see(v&&v.ciNo));
+  quotes.forEach(q=>{ const I=_qtIntlOf(q); see(I.piNo); (I.sent||[]).forEach(e=>see(e&&e.piNo)); });
+  return pre+String(mx+1).padStart(3,'0');
+}
+function _qtHash(q){
+  const I=_qtIntlOf(q);
+  const key=JSON.stringify([q.vendor, (q.rows||[]).filter(r=>r&&String(r.name||'').trim()).map(r=>[r.name,r.nameEn||'',r.unit||'PCS',+r.qty||0,+r.unitPrice||0]),
+    q.prepayPct??null, +q.prepaidAmount||0, q.payment||'', I.buyer||{}, I.same!==false, I.same===false?(I.ship||{}):{}, I.pol,I.pod,I.transport,I.incoterms,I.origin,I.balance,+I.freight||0,+I.insurance||0,I.note||'']);
+  let h=5381; for(let i=0;i<key.length;i++) h=((h<<5)+h+key.charCodeAt(i))|0;
+  return (h>>>0).toString(36);
+}
+// 지금 출력할 인보이스의 번호·Rev·날짜 (보낸 뒤 내용이 바뀌었으면 Rev+1)
+function _qtInvState(q){
+  const I=_qtIntlOf(q), sent=I.sent||[], last=sent[sent.length-1], hash=_qtHash(q);
+  const today=toLocalDateStr(new Date());
+  const piNo=I.piNo||(last&&last.piNo)||_qtNextPiNo(q.issuedAt);
+  const already=!!(last && last.hash===hash);
+  const rev=!last?0:(already?(+last.rev||0):(+last.rev||0)+1);
+  const date=already?(last.date||String(last.at||'').slice(0,10)):(rev>0?today:(q.issuedAt||today));
+  return {piNo, rev, date, hash, already, last};
+}
+function _qtFmtDate(s){ const d=new Date(String(s||'')+'T00:00:00'); if(isNaN(d)) return String(s||''); return d.getDate()+' '+['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][d.getMonth()]+' '+d.getFullYear(); }
+// EK INT PROFORMA INVOICE — DW 기존 양식(1쪽) 그대로. 서식·은행정보 바꾸지 말 것
+function renderProformaInvoiceHtml(q, st){
+  st=st||_qtInvState(q);
+  const NAVY='#0B1F3A', GOLD='#B8923A', GREY='#6B7280', LIGHT='#F3F4F6', LINE='#D1D5DB';
+  const esc=x=>String(x==null?'':x).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+  const I=Object.assign({}, QT_INTL_DEFAULTS, _qtIntlOf(q));
+  const f2=n=>(+n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
+  const rows=(q.rows||[]).filter(r=>r && String(r.name||'').trim()).map(r=>({desc:r.nameEn||r.name, unit:r.unit||'PCS', qty:+r.qty||0, price:+r.unitPrice||0}));
+  const goods=_r2(rows.reduce((s,r)=>s+_r2(r.qty*r.price),0));
+  const fr=+I.freight||0, ins=+I.insurance||0, total=_r2(goods+fr+ins);
+  const b=I.buyer||{}, c=(I.same!==false)?b:(I.ship||{});
+  const sec=t=>'<div style="background:'+NAVY+';color:#fff;font-size:8.5pt;font-weight:700;padding:4px 10px;margin-top:8px">'+t+'</div>';
+  const kv=(k,v,bold)=>'<tr><td style="background:'+LIGHT+';color:'+GREY+';font-weight:700;font-size:8.5pt;padding:3px 10px;width:110px">'+k+'</td><td style="background:'+LIGHT+';padding:3px 10px">'+(bold?'<b>'+v+'</b>':v)+'</td></tr>';
+  const party=(t,o)=>sec(t)+'<table style="width:100%;border-collapse:collapse;font-size:9.5pt">'+kv('Company',esc(o.company||q.vendor||''),true)+kv('Address',esc(o.address||''))+kv('Tel / Email',esc(o.tel||''))+kv('Attn.',esc(o.attn||''))+'</table>';
+  const td2=(k,v)=>'<td style="background:'+LIGHT+';color:'+GREY+';font-weight:700;font-size:8.5pt;padding:3px 10px;width:110px">'+k+'</td><td style="background:'+LIGHT+';padding:3px 10px">'+esc(v||'')+'</td>';
+  const th='padding:6px 8px;background:'+NAVY+';color:#fff;font-size:8.5pt;font-weight:700;text-align:center';
+  const nRows=Math.max(6, rows.length+1); let body='';
+  for(let i=0;i<nRows;i++){ const r=rows[i]; const bd='border-bottom:1px solid '+LINE;
+    body+='<tr><td style="text-align:center;padding:5px;'+bd+'">'+(i+1)+'</td><td style="padding:5px 8px;'+bd+'">'+(r?esc(r.desc):'')+'</td>'
+      +'<td style="text-align:center;padding:5px;'+bd+'">'+(r?esc(r.unit):'')+'</td><td style="text-align:right;padding:5px 8px;'+bd+'">'+(r?r.qty.toLocaleString():'')+'</td>'
+      +'<td style="text-align:right;padding:5px 8px;'+bd+'">'+(r?f2(r.price):'')+'</td><td style="text-align:right;padding:5px 8px;'+bd+'">'+(r?f2(_r2(r.qty*r.price)):'')+'</td></tr>'; }
+  const tot=(lab,val,big)=>'<tr><td colspan="5" style="text-align:right;padding:'+(big?'7px':'4px')+' 10px;font-weight:700;'+(big?'background:'+NAVY+';color:#fff;font-size:10.5pt':'')+'">'+lab+'</td><td style="text-align:right;padding:4px 8px;font-weight:700;'+(big?'background:'+NAVY+';color:#fff;font-size:12pt':'border-bottom:1px solid '+LINE)+'">'+val+'</td></tr>';
+  // 결제 조건 — 선금 %(견적 결제조건) · 받은 선금 · 잔금 조건
+  const p=+q.prepayPct||0, recv=+q.prepaidAmount||0, bal=I.balance||QT_INTL_DEFAULTS.balance;
+  let pays=[];
+  if(p>0 && p<100){
+    const first=recv>0?recv:_r2(total*p/100);
+    pays.push(['1st Payment', p+'% advance deposit'+(recv>0?' — RECEIVED':' upon order confirmation (T/T)'), first]);
+    pays.push(['Balance Due', bal+(recv>0?'  ['+f2(total)+' − '+f2(first)+']':''), _r2(total-first)]);
+  } else if(p===100 || (!p && !q.payment)){
+    pays.push(['Payment','100% T/T in advance'+(recv>0?' — RECEIVED':''), total]);
+    if(recv>0 && recv<total) pays.push(['Balance Due', bal, _r2(total-recv)]);
+  } else {
+    pays.push(['Terms', esc(q.payment), null]);
+  }
+  const payRows=pays.map(x=>'<tr><td style="background:'+LIGHT+';color:'+GREY+';font-weight:700;font-size:8.5pt;padding:4px 10px;width:110px">'+x[0]+'</td><td style="background:'+LIGHT+';padding:4px 10px">'+x[1]+'</td><td style="background:'+LIGHT+';padding:4px 10px;text-align:right;font-weight:700;white-space:nowrap">'+(x[2]==null?'':'USD '+f2(x[2]))+'</td></tr>').join('');
+  const logo='<div style="font-family:Arial,sans-serif;font-size:26pt;font-weight:500;color:#1E1E22;letter-spacing:2px;display:flex;align-items:center;gap:8px">EK<span style="display:inline-block;width:14px;height:14px;background:#3B6EE6;transform:rotate(45deg) scaleX(.75)"></span>INT</div>';
+  const no=esc(st.piNo)+(st.rev?' (Rev.'+st.rev+')':'');
+  return '<div style="font-family:Arial,\'Noto Sans KR\',sans-serif;max-width:820px;margin:0 auto;padding:18px;color:#111827;font-size:9.5pt;-webkit-print-color-adjust:exact;print-color-adjust:exact">'
+    +'<div style="display:flex;justify-content:space-between;align-items:flex-start">'+logo
+    +'<div style="text-align:right"><div style="font-size:19pt;font-weight:700;color:'+NAVY+'">PROFORMA INVOICE</div>'
+    +'<div style="font-weight:700;margin-top:6px">Invoice No.&nbsp; '+no+'</div>'
+    +'<div style="color:'+GREY+';margin-top:2px">Invoice Date&nbsp; '+esc(_qtFmtDate(st.date))+'</div>'
+    +'<div style="color:'+GREY+';margin-top:2px">Order No.&nbsp; ______________</div></div></div>'
+    +'<div style="height:3px;background:'+GOLD+';margin:8px 0 2px"></div>'
+    +sec('SELLER / EXPORTER')+'<table style="width:100%;border-collapse:collapse;font-size:9.5pt">'+kv('Company','EK INT',true)+kv('Address','EK Building, 24-8, Nonhyeon-ro 26-gil, Gangnam-gu, Seoul, Republic of Korea')+kv('Tel / Email','Tel +82-70-4141-0097 &nbsp;·&nbsp; sales@ek-jewelry.com')+kv('Web','www.ek-jewelry.com')+'</table>'
+    +party('BUYER / BILL TO', b)+party('CONSIGNEE / SHIP TO', c)
+    +sec('SHIPPING DETAILS')+'<table style="width:100%;border-collapse:collapse;font-size:9.5pt">'
+    +'<tr>'+td2('Port of Loading',I.pol)+td2('Port of Destination',I.pod)+'</tr>'
+    +'<tr>'+td2('Transport Method',I.transport)+td2('Incoterms',I.incoterms)+'</tr>'
+    +'<tr>'+td2('Country of Origin',I.origin)+td2('Currency','USD')+'</tr></table>'
+    +'<table style="width:100%;border-collapse:collapse;font-size:9.5pt;margin-top:8px"><thead><tr><th style="'+th+';width:36px">No.</th><th style="'+th+'">Description of Goods</th><th style="'+th+';width:50px">Unit</th><th style="'+th+';width:60px">Qty</th><th style="'+th+';width:105px">Unit Price (USD)</th><th style="'+th+';width:105px">Amount (USD)</th></tr></thead><tbody>'
+    +body+tot('Subtotal',f2(goods))+tot('Freight',fr?f2(fr):'')+tot('Insurance',ins?f2(ins):'')+tot('TOTAL AMOUNT (USD)',f2(total),true)+'</tbody></table>'
+    +'<div style="color:'+GREY+';font-style:italic;font-weight:700;font-size:8.5pt;padding:5px 10px">SAY TOTAL US DOLLARS '+_usdWords(total)+'</div>'
+    +sec('PAYMENT TERMS')+'<table style="width:100%;border-collapse:collapse;font-size:9.5pt">'+payRows+'</table>'
+    +'<div style="color:'+GREY+';font-style:italic;font-size:8.5pt;padding:5px 10px">All bank charges outside Korea are for the Buyer\'s account.'+(I.note?' '+esc(I.note):'')+'</div>'
+    +sec('BENEFICIARY BANK DETAILS')+'<table style="width:100%;border-collapse:collapse;font-size:9.5pt">'
+    +kv('Beneficiary','EK INT')+kv('Bank Name','Shinhan Bank, Yangjae-dong Branch')+kv('Account No.','180-008-749877')+kv('SWIFT / BIC','SHBKKRSE')+kv('Bank Address','87, Nonhyeon-ro, Seocho-gu, Seoul 06775, Korea &nbsp;·&nbsp; T +82-2-589-0773')+'</table>'
+    +'<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:26px;color:'+GREY+';font-size:8.5pt"><div>Authorized Signature<br><br><br>______________________________<br>EK INT</div><div style="padding-top:12px">Company Stamp<br><br><br>______________________________</div></div>'
+    +'<div style="height:4px;background:'+NAVY+';margin-top:8px"></div>'
+    +'<div style="text-align:center;color:'+GREY+';font-size:7.5pt;padding-top:4px">EK INT &nbsp;·&nbsp; 24-8, Nonhyeon-ro 26-gil, Gangnam-gu, Seoul, Korea &nbsp;·&nbsp; sales@ek-jewelry.com &nbsp;·&nbsp; www.ek-jewelry.com</div>'
+    +'</div>';
+}
+function _qtPiFileName(st){ return 'EK_Invoice_'+String(st.piNo||'').replace(/^EK-CI-/,'')+(st.rev?'_Rev'+st.rev:''); }
+function _qtOpenProforma(q){
+  const st=_qtInvState(q);
+  showPrintPreview('📄 PROFORMA INVOICE — '+(q.vendor||'')+' / '+st.piNo+(st.rev?' (Rev.'+st.rev+')':''), renderProformaInvoiceHtml(q,st), _qtPiFileName(st));
+  const sb=document.getElementById('printPreviewSendBtn');
+  if(sb){ sb.dataset.qid=String(q.id); sb.style.display='';
+    sb.textContent = st.already ? '✓ 보낸 내용 (Rev.'+(st.rev||0)+' · '+String(st.last.at||'').slice(0,10)+')' : '📤 고객사에 보냄 · 저장';
+    sb.style.background = st.already ? '#6B7280' : '#0B1F3A'; }
+}
+function _qtMarkSentFromPreview(){
+  const sb=document.getElementById('printPreviewSendBtn'); const qid=sb&&sb.dataset.qid; if(!qid) return;
+  const q=quotes.find(x=>String(x.id)===String(qid)); if(!q) return;
+  const st=_qtInvState(q);
+  if(st.already){ showToast('이미 이 내용으로 보냄 기록이 있어요 — 견적을 고친 뒤 보내면 Rev가 올라갑니다','var(--t2)',3500); return; }
+  showConfirm(`${st.piNo}${st.rev?' (Rev.'+st.rev+')':''} 인보이스를 ${q.vendor||'고객사'}에 보냈다고 기록할까요? 보낸 내용 그대로 저장되고, 견적 상태는 '발송'이 됩니다.`, ()=>_qtMarkSent(qid), '📤 고객사에 보냄', '📤', '보냄 기록', 'blu');
+}
+async function _qtMarkSent(qid){
+  const q=quotes.find(x=>String(x.id)===String(qid)); if(!q) return;
+  const st=_qtInvState(q); if(st.already) return;
+  const sb=document.getElementById('printPreviewSendBtn'); if(sb){ sb.disabled=true; sb.textContent='⏳ 저장 중…'; }
+  const html=renderProformaInvoiceHtml(q,st), name=_qtPiFileName(st);
+  const doc='<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>'+name+'</title><style>@page{size:A4;margin:10mm}body{margin:0;background:#fff}</style></head><body>'+html+'</body></html>';
+  let up=null;
+  try{ up=await r2Upload('data:text/html;base64,'+btoa(unescape(encodeURIComponent(doc))), name+'.html', 'text/html; charset=utf-8'); }catch(e){ console.warn('[인보이스 저장]', e&&e.message); }
+  let by=''; try{ by=(typeof currentUser!=='undefined'&&currentUser)?String(currentUser):(localStorage.getItem('ek_username')||''); }catch(_){}
+  const entry={at:new Date().toISOString(), date:st.date, piNo:st.piNo, rev:st.rev, totalUsd:_qtTotalUsdOf(q), hash:st.hash, url:up&&up.url||'', key:up&&up.key||'', by};
+  const I=JSON.parse(JSON.stringify(_qtIntlOf(q)||{}));
+  I.cur='USD'; I.piNo=st.piNo; I.sent=(I.sent||[]).concat([entry]);
+  q.intl=I; q.cur='USD';
+  q.rows=(q.rows||[]).map(r=>{ const o={...r}; delete o._intl; return o; });
+  if(q.rows.length) q.rows[0]._intl=JSON.parse(JSON.stringify(I));
+  q.sentAt=entry.at;
+  if(!q.status || q.status==='작성중') q.status='발송';
+  slSave();
+  try{ if(typeof realtimePublish==='function') realtimePublish('quote', q); }catch(e){ console.warn('[rt] quote publish 실패:', e); }
+  if(notionCfg.workerUrl && notionCfg.quoteDb){
+    syncQuoteToNotion(q, true).catch(e=>{ console.warn('견적 노션 sync 실패:',e); if(typeof _enqueueSyncRetry==='function'){ try{ _enqueueSyncRetry('quote', q, true); }catch(_){} } });
+  }
+  if(sb){ sb.disabled=false; sb.textContent='✓ 보낸 내용 (Rev.'+(st.rev||0)+' · '+entry.at.slice(0,10)+')'; sb.style.background='#6B7280'; }
+  const sl=document.getElementById('qt_sentLog'); if(sl && String(document.getElementById('qt_id')?.value||'')===String(q.id)) sl.innerHTML=_qtSentLogHtml(q);
+  try{ renderSalesSubTab(); }catch(_){}
+  showToast(up?`✓ ${st.piNo}${st.rev?' (Rev.'+st.rev+')':''} 보냄 기록 · 인보이스 저장됨`:`✓ 보냄 기록됨 — ⚠ 인보이스 파일 저장은 실패했어요 (인터넷 확인 후 PDF를 따로 보관해 주세요)`, up?'var(--grn)':'var(--org)', 4000);
+}
+function _qtSentLogHtml(q){
+  const sent=(_qtIntlOf(q).sent||[]); const invs=_qtLinkedInvoices(q);
+  if(!sent.length && !invs.length) return '';
+  const invHtml=invs.length?`<div style="margin-top:8px;padding:8px 12px;border:1px solid rgba(42,138,74,.35);border-radius:6px;background:rgba(42,138,74,.05)">
+    <div style="font-size:11.5px;font-weight:700;color:var(--grn);margin-bottom:4px">💰 받은 돈 (거래명세서)</div>
+    ${invs.map(v=>{ const paid=_invPaidUsd(v), tot=_invTotalUsd(v); return `<div style="display:flex;align-items:center;gap:10px;font-size:11px;padding:3px 0;border-top:1px dashed var(--bdr)">
+      <span style="font-family:monospace;font-weight:700">${_qtEsc(v.ciNo||v.invNo||v.ordNo||'')}</span>
+      <span style="color:var(--t3)">${_qtEsc(v.issuedAt||'')}</span>
+      <span style="margin-left:auto;font-weight:700;color:var(--grn)">입금 ${_usdFmt(paid)}</span><span style="color:var(--t3)">/ ${_usdFmt(tot)}</span>
+      <a href="javascript:void(0)" onclick="closeM('mQuote');openStandaloneInvoiceModal('${v.id}')" style="font-size:10.5px">열기</a></div>`; }).join('')}
+  </div>`:'';
+  if(!sent.length) return invHtml;
+  return invHtml+`<div style="margin-top:10px;padding:8px 12px;border:1px solid var(--bdr);border-radius:6px;background:var(--s1)">
+    <div style="font-size:11.5px;font-weight:700;color:var(--t2);margin-bottom:4px">📤 보낸 인보이스</div>
+    ${sent.slice().reverse().map(e=>`<div style="display:flex;align-items:center;gap:10px;font-size:11px;padding:3px 0;border-top:1px dashed var(--bdr)">
+      <span style="font-family:monospace;font-weight:700">${_qtEsc(e.piNo)}${e.rev?' (Rev.'+e.rev+')':''}</span>
+      <span style="color:var(--t3)">${_qtEsc(String(e.at||'').slice(0,16).replace('T',' '))}${e.by?' · '+_qtEsc(e.by):''}</span>
+      <span style="margin-left:auto;font-weight:700;color:var(--blu)">${_usdFmt(e.totalUsd)}</span>
+      ${e.url?`<a href="${_qtEsc(e.url)}" target="_blank" rel="noopener" style="font-size:10.5px">열기</a>`:'<span style="font-size:10px;color:var(--org)">파일 없음</span>'}
+    </div>`).join('')}
+  </div>`;
+}
+
+// 🌏 해외 견적으로 실제 들어온 돈 → 거래명세서 (DW 2026-11-30: 명세서는 입금이 들어왔을 때 만든다)
+//   개발비·샘플비 전용(전액). 발주 선금은 _qtOrderPrepay → 발주서 명세서 한 곳에만 (매출 이중 계상 방지)
+function _qtOpenInvoiceOnPayment(qid){
+  const q=quotes.find(x=>String(x.id)===String(qid)); if(!q) return;
+  if(!_qtIsUsd(q)){ showToast('⚠ 해외(USD) 견적에서만 쓸 수 있어요','var(--org)'); return; }
+  const I=_qtIntlOf(q), today=toLocalDateStr(new Date());
+  const items=(q.rows||[]).filter(r=>r && String(r.name||'').trim()).map(r=>({name:r.nameEn||r.name, code:'', qty:+r.qty||0, unit:_r2(+r.unitPrice||0)}));
+  if(+I.freight>0) items.push({name:'FREIGHT', code:'', qty:1, unit:_r2(+I.freight)});
+  if(+I.insurance>0) items.push({name:'INSURANCE', code:'', qty:1, unit:_r2(+I.insurance)});
+  if(!items.length){ showToast('⚠ 견적에 품목이 없어요','var(--red)'); return; }
+  const total=_qtTotalUsdOf(q), part=false;
+  const amt=total;
+  const last=(I.sent||[]).slice(-1)[0];
+  const ref=last?(last.piNo+(last.rev?' Rev.'+last.rev:'')):'';
+  closeM('mQuote');
+  openStandaloneInvoiceModal(null, {
+    fromQuoteId:q.id, fromQuoteNo:q.no||'', vendor:q.vendor||'', cur:'USD', rate:+I.rate||0, shipDate:today, items,
+    payments:[{date:today, amount:amt, type:part?'선금':'전액', memo:ref}],
+    memo:'🌏 견적 '+(q.no||'')+(ref?' · '+ref:'')+' 입금',
+  });
+}
+// 이 견적으로 만든 거래명세서 (받은 돈)
+function _qtLinkedInvoices(q){
+  if(!q || typeof invoiceHistory==='undefined') return [];
+  return invoiceHistory.filter(v=>v && !v._isConsolidated && ((v.quoteId!=null && String(v.quoteId)===String(q.id)) || (q.no && String(v.memo||'').includes('견적 '+q.no+' '))));
+}
+// 발주 선금 — 매출이 두 번 잡히지 않도록 발주서의 거래명세서 한 곳에만 기록
+function _qtOrderPrepay(qid){
+  const q=quotes.find(x=>String(x.id)===String(qid)); if(!q) return;
+  const o=orders.find(x=>_ordMatchesQuote(x,q));
+  if(o){ closeM('mQuote'); openInvoiceForOrder(o.id); return; }
+  showToast('발주서가 아직 없어요 — 아래 \'받은 선금\'에 금액을 적고 저장한 뒤 [발주서 이관]하면, 발주에서 거래명세서 작성 시 선금이 채워집니다','var(--blu)',6000);
+  const el=document.getElementById('qt_prepaidAmount'); if(el){ el.focus(); el.scrollIntoView({block:'center'}); }
+}
 function openQuoteModal(idOrNull){
   const q = idOrNull ? quotes.find(x=>x.id==idOrNull) : null;
   _ekBaseSet('quote', q);   // [2026-11-04] 열 때 원본 기억 → 저장 시 내가 바꾼 칸만 반영
@@ -40591,6 +41003,11 @@ function openQuoteModal(idOrNull){
     ? q.rows.map(r=>({...r}))
     : [{name:'',mat:'',plating:'',spec:'',weight:'',qty:1,unitPrice:0,cnPrice:0,matRate:0,note:''}];
   _qtSampleIdsBuf = q && q.sampleIds ? [...q.sampleIds] : [];
+  // 🌏 해외(USD) 견적 상태 — 저장된 견적은 그 통화, 새 견적은 국내
+  _qtIntlBuf = q ? JSON.parse(JSON.stringify(_qtIntlOf(q)||{})) : {};
+  _qtCur = (q && _qtIsUsd(q)) ? 'USD' : 'KRW';
+  _qtRate = (+_qtIntlBuf.rate>0) ? +_qtIntlBuf.rate : _invDefaultRate();
+  _qtIntlBuf.rate = _qtRate;
 
   const vendorOpts = clients.map(cl=>`<option value="${(cl.name||'').replace(/"/g,'&quot;')}">${cl.name}</option>`).join('');
 
@@ -40617,9 +41034,17 @@ function openQuoteModal(idOrNull){
           ${['작성중','발송','수주','미수주','만료'].map(s=>`<option value="${s}" ${(q&&q.status)===s?'selected':(!q&&s==='작성중'?'selected':'')}>${s}</option>`).join('')}
         </select>
       </div>
-      <div class="fg" style="display:flex;align-items:center;gap:6px;padding-top:18px">
-        <input type="checkbox" id="qt_vatIncluded" ${(q&&q.vatIncluded===false)?'':'checked'}>
-        <label for="qt_vatIncluded" style="margin:0;cursor:pointer">부가세 포함 (10%)</label>
+      <div class="fg"><label>거래 구분</label>
+        <div style="display:flex;align-items:center;gap:8px">
+          <select class="fs" id="qt_cur" onchange="_qtSetCur(this.value)" style="flex:0 0 auto;width:auto;${_qtCur==='USD'?'color:var(--blu);font-weight:700':''}">
+            <option value="KRW" ${_qtCur!=='USD'?'selected':''}>국내 (₩)</option>
+            <option value="USD" ${_qtCur==='USD'?'selected':''}>🌏 해외 (USD)</option>
+          </select>
+          <span id="qt_vatWrap" style="display:${_qtCur==='USD'?'none':'flex'};align-items:center;gap:4px;white-space:nowrap">
+            <input type="checkbox" id="qt_vatIncluded" ${(q&&q.vatIncluded===false)||_qtCur==='USD'?'':'checked'}>
+            <label for="qt_vatIncluded" style="margin:0;cursor:pointer;font-size:11.5px">부가세 포함 (10%)</label>
+          </span>
+        </div>
       </div>
     </div>
 
@@ -40628,7 +41053,7 @@ function openQuoteModal(idOrNull){
     <div style="display:grid;grid-template-columns:1fr 1fr 1.4fr;gap:8px">
       <div class="fg"><label>고객사 *</label>
         <div style="display:flex;gap:4px">
-          <input class="fi" id="qt_vendor" list="qt_vendor_dl" value="${q?q.vendor||'':''}" placeholder="고객사명 (직접 입력 또는 🔍)" style="flex:1;min-width:0">
+          <input class="fi" id="qt_vendor" list="qt_vendor_dl" value="${q?q.vendor||'':''}" placeholder="고객사명 (직접 입력 또는 🔍)" onchange="_qtOnVendorChange(this.value)" style="flex:1;min-width:0">
           <button type="button" onclick="openClientPickerForQuote()" title="고객사DB에서 검색" style="padding:0 10px;background:var(--blu-bg);border:1px solid rgba(60,108,170,.3);border-radius:4px;cursor:pointer;font-family:inherit;color:var(--blu);font-size:13px;flex-shrink:0">🔍</button>
         </div>
         <datalist id="qt_vendor_dl">${vendorOpts}</datalist>
@@ -40636,6 +41061,7 @@ function openQuoteModal(idOrNull){
       <div class="fg"><label>고객 담당자</label><input class="fi" id="qt_cliManager" value="${q?q.cliManager||'':''}"></div>
       <div class="fg"><label>건명</label><input class="fi" id="qt_subject" value="${q?q.subject||'':''}" placeholder="예: 목걸이, 귀걸이"></div>
     </div>
+    <div id="qt_intlBox">${_qtCur==='USD'?_qtIntlBoxHtml():''}</div>
 
     <hr style="border:none;border-top:1px solid var(--bdr);margin:12px 0 8px">
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px">
@@ -40665,13 +41091,13 @@ function openQuoteModal(idOrNull){
         <!-- 📌 실제 받은 선금 (금액) — 이미 받았을 때만 입력. 발주 이관 시 따라가고, 청구 시 자동 차감됨 -->
         <div style="margin-top:8px;padding:8px 10px;background:rgba(122,77,181,.06);border:1px solid rgba(122,77,181,.22);border-radius:6px">
           <div style="display:flex;align-items:center;gap:6px;margin-bottom:5px">
-            <span style="font-size:11.5px;color:#7A4DB5;font-weight:700">💰 받은 선금 (금액)</span>
+            <span style="font-size:11.5px;color:#7A4DB5;font-weight:700">💰 받은 선금 (금액<span id="qt_prepaidCur">${_qtCur==='USD'?' · USD':''}</span>)</span>
             <span style="font-size:10px;color:var(--t3)">— 실제로 받았을 때만 입력. 발주·명세서로 따라가 청구 시 차감됩니다.</span>
           </div>
           <input class="fi" id="qt_prepaidAmount" inputmode="numeric"
-            value="${q&&q.prepaidAmount?Number(q.prepaidAmount).toLocaleString():''}"
+            value="${q&&q.prepaidAmount?(_qtCur==='USD'?Number(q.prepaidAmount).toLocaleString('en-US',{maximumFractionDigits:2}):Number(q.prepaidAmount).toLocaleString()):''}"
             placeholder="0 (안 받았으면 비워두세요)"
-            oninput="this.value=this.value.replace(/[^0-9]/g,'').replace(/\B(?=(\d{3})+(?!\d))/g,',')"
+            oninput="_qtPrepaidInput(this)"
             style="width:100%;box-sizing:border-box">
         </div>
       </div>
@@ -40700,11 +41126,14 @@ function openQuoteModal(idOrNull){
     <div id="qt_totalArea" style="margin-top:14px;padding:10px 14px;background:var(--gold-bg);border:1px solid var(--gold-line);border-radius:6px">
       ${_renderQtTotalsBox()}
     </div>
+    <div id="qt_sentLog">${q?_qtSentLogHtml(q):''}</div>
 
     <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;flex-wrap:wrap">
       ${idOrNull?`<button class="btn" style="background:var(--red-bg);color:var(--red);border:1px solid rgba(192,48,48,.3)" onclick="deleteQuote()">삭제</button>`:''}
       <button class="btn" onclick="closeM('mQuote')">취소</button>
-      ${idOrNull?`<button class="btn bp-blu" onclick="openQuotePreview('${idOrNull}')">PDF 미리보기</button>`:''}
+      ${idOrNull?`<button class="btn bp-blu" id="qt_previewBtn" onclick="openQuotePreview('${idOrNull}')">${_qtCur==='USD'?'📄 인보이스 미리보기':'PDF 미리보기'}</button>`:''}
+      ${idOrNull && q && _qtIsUsd(q)?`<button class="btn" onclick="_qtOpenInvoiceOnPayment('${idOrNull}')" style="background:rgba(42,138,74,.1);color:var(--grn);border:1px solid rgba(42,138,74,.35);font-weight:700" title="개발비·샘플비로 실제 들어온 돈을 거래명세서로 기록 (경영관리 샘플·개발비 매출)">💰 개발비·샘플비 입금</button>
+      <button class="btn" onclick="_qtOrderPrepay('${idOrNull}')" style="background:rgba(42,138,74,.06);color:var(--grn);border:1px dashed rgba(42,138,74,.45);font-weight:600" title="발주 선금은 발주서의 거래명세서에 기록합니다">💰 발주 선금 입금</button>`:''}
       ${idOrNull?`<button class="btn bgo bs" onclick="transferQuoteToSample('${idOrNull}')" title="견적 후 샘플개발 흐름: 견적서 품목을 샘플의뢰 모달로 채워서 새로 등록합니다">🔬 샘플의뢰 이관</button>`:''}
       ${idOrNull?`<button class="btn bgo bs" onclick="transferQuoteToOrder('${idOrNull}')" title="견적 후 바로 발주 흐름: 견적서 품목을 발주서 모달로 채워서 새로 등록합니다">📦 발주서 이관</button>`:''}
       <button class="btn bp" onclick="saveQuote()">저장</button>
@@ -40764,7 +41193,7 @@ function _updateQtPayPreview(){
   const supply = _qtRowsBuf.reduce((s,r)=>s+(+r.qty||0)*(+r.unitPrice||0),0);
   const tax = Math.round(supply*0.1);
   const total = supply+tax;
-  const text = _formatPrepayPaymentText(pct, total);
+  const text = _qtCur==='USD' ? _qtFormatPrepayUsd(pct, _qtTotalUsdBuf()) : _formatPrepayPaymentText(pct, total);
   if(text){
     previewEl.textContent = '🔵 자동: ' + text;
     previewEl.style.color = 'var(--gold-lt)';
@@ -40774,6 +41203,7 @@ function _updateQtPayPreview(){
 }
 
 function _renderQtTotalsBox(){
+  if(_qtCur==='USD') return _renderQtTotalsBoxUsd();
   const supply = _qtRowsBuf.reduce((s,r)=>s+(+r.qty||0)*(+r.unitPrice||0),0);
   const tax = Math.round(supply*0.1);
   const total = supply+tax;
@@ -40800,11 +41230,11 @@ function _renderQtTotalsBox(){
 function _renderQtRows(){
   return `
     <div style="display:grid;grid-template-columns:30px 40px minmax(0,1.4fr) minmax(0,0.9fr) minmax(0,0.9fr) minmax(0,0.8fr) minmax(60px,0.7fr) minmax(68px,0.8fr) minmax(0,1fr) minmax(max-content,1.2fr) 30px;gap:4px;align-items:center;font-size:10.5px;color:var(--t3);font-weight:600;padding:4px 4px;background:var(--s1);border-radius:4px;margin-bottom:4px">
-      <div style="text-align:center">NO</div><div style="text-align:center">사진</div><div>품명</div><div>소재</div><div>도금</div><div>규격</div><div>중량</div><div>수량</div><div style="text-align:right">개당단가</div><div style="text-align:right">합계</div><div></div>
+      <div style="text-align:center">NO</div><div style="text-align:center">사진</div><div>품명</div><div>소재</div><div>도금</div><div>규격</div><div>중량</div><div>수량</div><div style="text-align:right">개당단가${_qtCur==='USD'?' (USD)':''}</div><div style="text-align:right">합계</div><div></div>
     </div>
     ${_qtRowsBuf.map((r,i)=>{
       const prodCost = calcProdCost(r);
-      const sale = (+r.unitPrice||0);
+      const sale = _qtSaleKrw(r);
       const margin = sale - prodCost;
       const marginPct = sale>0 ? Math.round((margin/sale)*100) : 0;
       const marginColor = margin<0 ? 'var(--red)' : marginPct<20 ? 'var(--org)' : 'var(--grn)';
@@ -40823,8 +41253,8 @@ function _renderQtRows(){
           <input class="fi" value="${(r.spec||'').replace(/"/g,'&quot;')}" oninput="_qtRowsBuf[${i}].spec=this.value" placeholder="목걸이" style="font-size:11.5px;padding:4px 6px">
           <input class="fi" value="${(r.weight||'').replace(/"/g,'&quot;')}" oninput="_qtRowsBuf[${i}].weight=this.value;_updateQtRowCalc(${i})" placeholder="예: 0.5g" style="font-size:11.5px;padding:4px 6px" title="중량을 입력하세요. 'g' 빼고 숫자만(0.5) 또는 '0.5g' 둘 다 가능. 비우면 원자재 시세 부분이 계산되지 않습니다.">
           <input class="fi" type="number" value="${r.qty||1}" oninput="_qtRowsBuf[${i}].qty=+this.value;_updateQtRowAmt(${i});_updateQtTotals()" style="font-size:11.5px;padding:4px 2px 4px 4px;text-align:right">
-          <input class="fi" type="number" id="qtUnitPrice_${i}" value="${r.unitPrice||0}" oninput="_qtRowsBuf[${i}].unitPrice=+this.value;_onQtUnitPriceChange(${i})" placeholder="개당단가" style="font-size:11.5px;padding:4px 6px;text-align:right;font-weight:600;color:var(--gold-lt)">
-          <div id="qtRowAmt_${i}" style="font-size:12.5px;padding:4px 6px;text-align:right;font-weight:700;color:var(--t1);font-family:monospace;background:var(--s2);border-radius:4px;white-space:nowrap" title="수량 × 개당단가">₩${((+r.qty||0)*(+r.unitPrice||0)).toLocaleString()}</div>
+          <input class="fi" type="number" ${_qtCur==='USD'?'step="any"':''} id="qtUnitPrice_${i}" value="${r.unitPrice||0}" oninput="_qtRowsBuf[${i}].unitPrice=+this.value;_onQtUnitPriceChange(${i})" placeholder="${_qtCur==='USD'?'USD':'개당단가'}" style="font-size:11.5px;padding:4px 6px;text-align:right;font-weight:600;color:${_qtCur==='USD'?'var(--blu)':'var(--gold-lt)'}">
+          <div id="qtRowAmt_${i}" style="font-size:12.5px;padding:4px 6px;text-align:right;font-weight:700;color:var(--t1);font-family:monospace;background:var(--s2);border-radius:4px;white-space:nowrap" title="수량 × 개당단가">${_qtMoney((+r.qty||0)*(+r.unitPrice||0))}</div>
           <button onclick="removeQuoteRow(${i})" style="padding:2px 6px;background:none;border:1px solid var(--bdr);border-radius:3px;cursor:pointer;color:var(--t3);font-size:12px">×</button>
         </div>
         <!-- 2행: 내부 원가 정보 (PDF에 안 보임) -->
@@ -40850,6 +41280,7 @@ function _renderQtRows(){
           </div>
           <div></div>
         </div>
+        ${_qtCur==='USD'?_qtIntlRowHtml(r,i):''}
       </div>`;
     }).join('')}
     <div style="font-size:10px;color:var(--t3);padding:4px 8px;background:var(--s1);border-radius:4px;margin-top:6px">
@@ -40926,7 +41357,7 @@ function _updateQtRowCalc(i){
   const r = _qtRowsBuf[i];
   if(!r) return;
   const prodCost = calcProdCost(r);
-  const sale = (+r.unitPrice||0);
+  const sale = _qtSaleKrw(r);
   const margin = sale - prodCost;
   const marginPct = sale>0 ? Math.round((margin/sale)*100) : 0;
   const marginColor = margin<0 ? 'var(--red)' : marginPct<20 ? 'var(--org)' : 'var(--grn)';
@@ -40967,7 +41398,7 @@ function _updateQtRowAmt(i){
   if(!r) return;
   const amt = (+r.qty||0) * (+r.unitPrice||0);
   const el = document.getElementById('qtRowAmt_'+i);
-  if(el) el.textContent = '₩' + amt.toLocaleString();
+  if(el) el.textContent = _qtMoney(amt);
 }
 
 // 판매단가 변경 시: 마진율 자동 재계산
@@ -41004,6 +41435,8 @@ function _onQtMarginPctChange(i){
   } else {
     newPrice = Math.round(prodCost / (1 - pct/100));
   }
+  const _saleKrw = newPrice;
+  if(_qtCur==='USD') newPrice = _r2(newPrice / (_qtRate||_invDefaultRate()));   // 🌏 원화 원가 기준 마진 → 달러 단가
   r.unitPrice = newPrice;
   // 판매단가 input 표시 갱신 (포커스 보존)
   const priceInput = document.getElementById('qtUnitPrice_'+i);
@@ -41013,7 +41446,7 @@ function _onQtMarginPctChange(i){
   // 마진 금액 표시는 갱신, 마진율 input은 사용자가 입력 중이라 건드리지 않음
   const amtEl = document.getElementById('qtMarginAmt_'+i);
   if(amtEl){
-    const margin = newPrice - prodCost;
+    const margin = _saleKrw - prodCost;
     const marginColor = margin<0 ? 'var(--red)' : pct<20 ? 'var(--org)' : 'var(--grn)';
     amtEl.style.color = marginColor;
     amtEl.textContent = '₩'+margin.toLocaleString();
@@ -41574,6 +42007,7 @@ function selectClientForQuote(clientId){
   }
   closeM('mClientPickQt');
   showToast(`✓ "${cl.name}" 선택됨`,'var(--grn)');
+  try{ _qtOnVendorChange(cl.name||''); }catch(_){}
 }
 
 // 저장
@@ -41624,12 +42058,14 @@ function transferQuoteToOrder(quoteId){
   }));
   // 견적서 정보를 발주서 모달에 미리 채울 수 있도록 임시 저장
   window._transferFromQuote = {
+    at: Date.now(),
     vendor: q.vendor,
     quoteId: q.id,
     quoteNo: q.no,
     // 📌 prepayPct 있으면 자동 계산된 텍스트 우선 사용
     payment: (function(){
       if(q.payment) return q.payment;
+      if(_qtIsUsd(q)) return _qtFormatPrepayUsd(q.prepayPct, _qtTotalUsdOf(q)) || '';
       const auto = (typeof _formatPrepayPaymentText === 'function')
         ? _formatPrepayPaymentText(q.prepayPct, +q.total||0)
         : null;
@@ -41859,8 +42295,12 @@ async function saveQuote(forceOverwrite){
   }
 
   // 합계 계산
-  const supply = _qtRowsBuf.reduce((s,r)=>s+(+r.qty||0)*(+r.unitPrice||0),0);
-  const _vatInc = !!document.getElementById('qt_vatIncluded')?.checked;   // 🛠 '부가세 포함' 체크 반영 (해제 시 VAT 0)
+  const _isUsdQt = _qtCur==='USD';
+  if(_isUsdQt){ _qtReadIntlForm(); if(!(+_qtRate>0)){ showToast('⚠ 환율을 입력해 주세요','var(--red)'); return; } }
+  const _usdTotal = _isUsdQt ? _qtTotalUsdBuf() : 0;
+  // 🌏 해외 견적: 단가는 달러, 금액 칸(공급가·합계)은 원화 환산으로 저장 → 견적 KPI·수주 금액은 원화로 그대로 집계
+  const supply = _isUsdQt ? Math.round(_usdTotal*_qtRate) : _qtRowsBuf.reduce((s,r)=>s+(+r.qty||0)*(+r.unitPrice||0),0);
+  const _vatInc = _isUsdQt ? false : !!document.getElementById('qt_vatIncluded')?.checked;   // 🛠 '부가세 포함' 체크 반영 (해제 시 VAT 0) · 해외는 항상 0
   const tax = _vatInc ? Math.round(supply*0.1) : 0;
   const total = supply+tax;
   // 내부 원가 합계 (수량 반영) — 노션 "중국입고원가합계" 필드에 저장
@@ -41903,14 +42343,17 @@ async function saveQuote(forceOverwrite){
     })(),
     // 📌 실제 받은 선금 금액 (이미 받았을 때만 입력됨). 발주 이관 시 o.prepaidAmount로 복사됨.
     prepaidAmount: (function(){
-      const raw = (gv('qt_prepaidAmount')||'').replace(/[^0-9]/g,'');
-      const n = +raw;
+      const raw = (gv('qt_prepaidAmount')||'').replace(_isUsdQt?/[^0-9.]/g:/[^0-9]/g,'');
+      const n = _isUsdQt ? _r2(+raw) : +raw;
       return (isFinite(n) && n > 0) ? n : 0;
     })(),
+    cur: _isUsdQt ? 'USD' : 'KRW',
+    totalUsd: _isUsdQt ? _usdTotal : 0,
+    intl: _isUsdQt ? JSON.parse(JSON.stringify(_qtIntlBuf)) : null,
     delivery: gv('qt_delivery'),
     cliMemo: gv('qt_cliMemo'),
     intMemo: gv('qt_intMemo'),
-    rows: _qtRowsBuf.map(r=>({...r})),
+    rows: _qtRowsWithIntl(_isUsdQt),
     sampleIds: [..._qtSampleIdsBuf],
     supplyAmt: supply,
     tax,
@@ -41948,7 +42391,8 @@ async function saveQuote(forceOverwrite){
   // 제품DB 자동 매칭/생성: 모든 행에 대해 매칭이 있으면 단가 갱신, 없으면 신규 품번 생성
   // (매칭된 품번이 target.rows[i].itemCode에 기록됨)
   let pdbResult = {createdCount:0, updatedCount:0};
-  if(target && target.rows && target.rows.length){
+  // 🌏 해외(USD) 견적은 제품DB 출고단가(원화)를 달러 숫자로 덮지 않도록 제품DB 반영을 건너뜀
+  if(target && target.rows && target.rows.length && !_qtIsUsd(target)){
     // 제품DB 단가 반영은 신규 견적이거나 이번 저장에서 품목 행(단가·원가·시세·중량)이 바뀐 행만 —
     // 예전엔 옛 견적의 상태만 바꿔 저장해도 그 시절 단가로 제품DB 출고단가·원가가 되돌아갔다.
     const _qbRows = (!isNew && _ekBaseGet('quote', id)) ? (_ekBaseGet('quote', id).rows||[]) : null;
@@ -42217,6 +42661,8 @@ function inferInvStage(v){
   const taxIssued = (v._taxInvoiceIssued === true);
   // 입금 + 계산서 모두 완료 → done
   if(paid && taxIssued) return 'done';
+  // 🌏 해외(USD) = 수출 — 세금계산서 없음. 출고됐고(또는 발주 없는 개발비·샘플비) 입금 100%면 완료
+  if(paid && typeof _invIsUsd==='function' && _invIsUsd(v) && v._shipped !== false) return 'done';
   // 📌 선금만 받고 아직 출고 전인 케이스 보정:
   //    _shipped가 명시적으로 false이고 계산서도 미발행이면,
   //    선금 입금(paymentRatio 100)이 있더라도 미청구(draft)로 둔다.
@@ -43138,6 +43584,7 @@ function getConsolidationCandidates(vendor, month){
   const _tabStage = (typeof _consOriginTab!=='undefined') ? _consOriginTab : 'draft';
   return invoiceHistory.filter(v => {
     if(v._isConsolidated) return false;                    // 합본 자체 제외
+    if(typeof _invIsUsd==='function' && _invIsUsd(v)) return false;   // 🌏 해외(USD)는 국내 월말 합본 제외
     if(v._consolidatedInvoiceId) return false;             // 이미 다른 합본에 묶임
     if((v.vendor||'') !== vendor) return false;
     // 탭 단계 필터 — 'all'(모든 명세서)이면 단계 무관, 그 외엔 현재 탭 단계와 일치하는 것만
@@ -44828,7 +45275,7 @@ function getOrderPaymentTracking(o){
 function _updateOrdPrepaidHint(){
   const hintEl = document.getElementById('o_prepaidHint');
   if(!hintEl) return;
-  const raw = ((typeof gv==='function'?gv('o_prepaidAmount'):'')||'').replace(/[^0-9]/g,'');
+  const raw = ((typeof gv==='function'?gv('o_prepaidAmount'):'')||'').replace(/[^0-9.]/g,'');
   const amt = +raw || 0;
   if(amt <= 0){ hintEl.textContent=''; return; }
   const id = (typeof gv==='function') ? gv('o_id') : '';
@@ -45003,6 +45450,12 @@ function applyInvoiceStockChange(items, direction){
 function openInvoiceForOrder(ordId){
   const o = orders.find(x=>String(x.id)===String(ordId));
   if(!o){ showToast('⚠ 발주서를 찾을 수 없습니다','var(--red)'); return; }
+  // 🌏 해외 발주: 명세서는 돈이 들어올 때 만든다 — 선금 때 만든 명세서가 있으면 그걸 열어 잔금을 입금으로 추가
+  const _usdO = _ordIsUsd(o);
+  if(_usdO){
+    const ex = _ordUsdInvoice(o);
+    if(ex){ showToast(`🌏 이 발주의 거래명세서가 이미 있어요 — 잔금은 '입금 추가'로 기록하세요`,'var(--blu)',4000); openStandaloneInvoiceModal(ex.id); return; }
+  }
   const items = (o.rows||[]).filter(r=>String(r.name||'').trim()).map(r=>({
     name: r.name||'',
     code: r.itemCode||'',
@@ -45013,14 +45466,65 @@ function openInvoiceForOrder(ordId){
     showToast('⚠ 발주서에 품목이 없어 거래명세서를 만들 수 없습니다','var(--red)');
     return;
   }
-  openStandaloneInvoiceModal(null, {
+  const _q = _usdO ? _ordQuote(o) : null;
+  openStandaloneInvoiceModal(null, Object.assign({
     fromOrder: true,
     ordId: o.id,
     ordNo: o.no || '',
     vendor: o.vendor || '',
     shipDate: o.ship || toLocalDateStr(new Date()),
     items,
+  }, _usdO ? {
+    cur: 'USD',
+    rate: _q ? (+_qtIntlOf(_q).rate||0) : (+(invoiceHistory.find(v=>v && _invIsUsd(v) && (typeof _vendorGrpKey==='function'?_vendorGrpKey(v.vendor||'')===_vendorGrpKey(o.vendor||''):v.vendor===o.vendor))||{}).rate||0),
+    payments: (+o.prepaidAmount>0) ? [{date:toLocalDateStr(new Date()), amount:+o.prepaidAmount, type:'선금', memo:'발주 선금'}] : [{date:toLocalDateStr(new Date()), amount:0, type:'선금', memo:'발주 선금'}],
+    memo: '🌏 발주 선금 입금'+(o.no?' · '+o.no:''),
+  } : {}));
+}
+// 🌏 해외 발주 판단: 해외 견적에서 넘어왔거나 고객사 직전 명세서가 USD
+// 발주 ↔ 견적 연결: quoteId/quoteNo, 없으면 이관 때 남는 메모 '견적서 QT-… 기반'
+function _ordMemoText(o){ return [o&&o.memo||'', ...((o&&o.memoList)||[]).map(n=>n&&n.text||'')].join(String.fromCharCode(10)); }
+function _ordMatchesQuote(o,q){
+  if(!o||!q) return false;
+  if(o.quoteId!=null && String(q.id)===String(o.quoteId)) return true;
+  if(q.no && o.quoteNo===q.no) return true;
+  return !!(q.no && _ordMemoText(o).includes('견적서 '+q.no+' 기반'));
+}
+function _ordQuote(o){
+  if(!o) return null;
+  return quotes.find(q=>_ordMatchesQuote(o,q)) || null;
+}
+function _ordIsUsd(o){
+  if(!o) return false;
+  const q=_ordQuote(o); if(q) return _qtIsUsd(q);
+  return _invLastCurFor(o.vendor||'')==='USD';
+}
+function _ordUsdInvoice(o){
+  return invoiceHistory.find(v=>v && !v._isConsolidated && String(v.ordId||'')===String(o.id) && _invIsUsd(v)) || null;
+}
+// 🌏 해외 발주 출고완료 — 선금 때 만든 명세서가 있으므로 새 명세서 없이 출고만 기록
+function _ordShipOnly(o){
+  const d=toLocalDateStr(new Date());
+  (o.rows||[]).forEach(r=>{
+    if(!String(r.name||'').trim()) return;
+    const ordered=(typeof parseQty==='function'?parseQty(r.qty):(+r.qty||0))||0;
+    const shipped=(r.shipLog||[]).reduce((s,h)=>s+(+h.qty||0),0);
+    if(ordered>shipped){ if(!Array.isArray(r.shipLog)) r.shipLog=[]; r.shipLog.push({date:d, qty:ordered-shipped}); }
   });
+  o.status='확정'; o.completedAt=new Date().toISOString();
+  // 📊 선금 때 만든 명세서를 출고 처리 → 출고월 매출(경영관리 손익)로 인정
+  const _iv=_ordUsdInvoice(o);
+  if(_iv){
+    _iv._shipped=true; _iv.shipDate=d; _iv.settlementMonth=d.slice(0,7);
+    _iv._invStage=inferInvStage(_iv); _iv._ts=Date.now();
+    if(typeof markInvoiceDirty==='function') markInvoiceDirty();
+    try{ if(typeof realtimePublish==='function') realtimePublish('invoice', _iv); }catch(_){}
+    if(typeof debouncedSync==='function'){ try{ debouncedSync('invoice', _iv, true); }catch(_){} }
+  }
+  if(Array.isArray(procItems)) procItems.filter(p=>p.orderId===o.id).forEach(p=>{ p.shipped=true; if(p._notionId && typeof debouncedSync==='function') debouncedSync('proc', p, true); });
+  if(o._notionId && typeof debouncedSync==='function') debouncedSync('order', o, true);
+  save(); closeM('mOrd'); renderTab(); updateBadges();
+  showToast('📦 출고완료 기록 — 거래명세서는 선금 때 만든 것에 잔금을 입금으로 추가하세요','var(--grn)',4500);
 }
 
 function openStandaloneInvoiceModal(idOrNull, prefill){
@@ -45044,14 +45548,14 @@ function openStandaloneInvoiceModal(idOrNull, prefill){
       : [];
   } else if(prefill && prefill.items && prefill.items.length){
     _invRowsBuf = prefill.items.map(r=>({...r}));
-    _invPaymentsBuf = [];
+    _invPaymentsBuf = Array.isArray(prefill.payments) ? prefill.payments.map(p=>({id:genId(), memo:'', ...p})) : [];   // 🌏 받은 돈을 입금으로 미리 채움
   } else {
     _invRowsBuf = [{name:'', code:'', qty:1, unit:0}];
     _invPaymentsBuf = [];
   }
   // 💵 통화 — 기존 명세서는 그 통화, 새 명세서는 고객사 직전 명세서 통화 (해외 발주 단가는 USD로 봄)
-  _invCur = inv ? (_invIsUsd(inv)?'USD':'KRW') : _invLastCurFor(prefill?.vendor||'');
-  _invRate = (inv && _invIsUsd(inv)) ? _r2(_invRateOf(inv)) : _invDefaultRate();
+  _invCur = inv ? (_invIsUsd(inv)?'USD':'KRW') : (prefill?.cur || _invLastCurFor(prefill?.vendor||''));
+  _invRate = (inv && _invIsUsd(inv)) ? _r2(_invRateOf(inv)) : (+prefill?.rate>0 ? +prefill.rate : _invDefaultRate());
   if(inv && _invCur==='USD'){
     _invRowsBuf.forEach(r=>{ r.unit = r.unitUsd!=null ? +r.unitUsd : _r2((+r.unit||0)/_invRate); });
     _invPaymentsBuf.forEach(p=>{ p.amount = p.usd!=null ? +p.usd : _r2((+p.amount||0)/_invRate); });
@@ -45061,7 +45565,7 @@ function openStandaloneInvoiceModal(idOrNull, prefill){
   const issuedAt = inv ? (inv.issuedAt||today) : today;
   const shipDate = inv ? (inv.shipDate||today) : (prefill?.shipDate || today);
   const vendor = inv ? (inv.vendor||'') : (prefill?.vendor || '');
-  const memo = inv ? (inv.memo||'') : '';
+  const memo = inv ? (inv.memo||'') : (prefill?.memo||'');
   const status = inv ? (inv.status||'작성중') : '작성중';
   const id = inv ? inv.id : '';
   // 발주 연결 정보
@@ -45106,6 +45610,11 @@ function openStandaloneInvoiceModal(idOrNull, prefill){
     <input type="hidden" id="siv_isFromOrder" value="${isFromOrder?'1':'0'}">
     <input type="hidden" id="siv_completeOrderOnIssue" value="${prefill?.completeOrderOnIssue?'1':'0'}">
     <input type="hidden" id="siv_completeSampleOnIssue" value="${prefill?.completeSampleId||''}">
+    <input type="hidden" id="siv_fromQuote" value="${prefill?.fromQuoteId||''}">
+    ${prefill?.fromQuoteId ? `
+    <div style="background:rgba(60,108,170,.06);border:1px solid rgba(60,108,170,.3);border-radius:6px;padding:10px 13px;margin-bottom:14px;font-size:11.5px;color:var(--blu)">
+      🌏 <b>해외 견적 ${_qtEsc(prefill.fromQuoteNo||'')} — 받은 돈 기록</b>. 실제로 들어온 금액·날짜를 확인하고 <b>발행</b>하세요. 입금은 달러로 적습니다. (재고 차감 없음)
+    </div>` : ''}
 
     ${isFromSample ? `
     <div style="background:rgba(122,77,181,.06);border:1px solid rgba(122,77,181,.3);border-radius:6px;padding:10px 13px;margin-bottom:14px;font-size:11.5px;color:#7A4DB5">
@@ -45118,7 +45627,7 @@ function openStandaloneInvoiceModal(idOrNull, prefill){
       ${prefill?.completeOrderOnIssue
         ? `📦 <b>발주서 ${linkedOrdNo||'(번호없음)'}</b> 출고 처리 — 각 품목에 <b>잔량(발주수량−기출고량)</b>이 채워져 있습니다. 수량을 조정하고 <b>발행</b>하면 그만큼 출고 처리되어 <b>미청구 탭</b>에 기록됩니다. 잔량이 남으면 부분출고, 전량 출고되면 발주가 출고완료됩니다.`
         : `📦 <b>발주서 ${linkedOrdNo||'(번호없음)'}</b> 기반 거래명세서입니다.`}
-    </div>` : `
+    </div>` : prefill?.fromQuoteId ? '' : `
     <div style="background:var(--gold-bg);border:1px solid var(--gold-line);border-radius:6px;padding:10px 13px;margin-bottom:14px;font-size:11.5px;color:var(--gold-lt)">
       💡 거래명세서를 발행하고 입금 이력을 기록할 수 있습니다. <b>입금 100% 도달 시 자동으로 청구완료 + 재고 차감</b>됩니다.
     </div>`}
@@ -45337,6 +45846,7 @@ function _invNextCiNo(dateStr){
   const d=String(dateStr||toLocalDateStr(new Date())).slice(0,10).replace(/-/g,'');
   const pre='EK-CI-'+d+'-'; let mx=0;
   invoiceHistory.forEach(v=>{ const c=String((v&&v.ciNo)||''); if(c.startsWith(pre)){ const n=parseInt(c.slice(pre.length),10); if(n>mx) mx=n; } });
+  try{ quotes.forEach(q=>{ const I=_qtIntlOf(q); [I.piNo].concat((I.sent||[]).map(e=>e&&e.piNo)).forEach(c=>{ c=String(c||''); if(c.startsWith(pre)){ const n=parseInt(c.slice(pre.length),10); if(n>mx) mx=n; } }); }); }catch(_){}   // 🌏 견적 PROFORMA 번호와 겹치지 않게
   return pre+String(mx+1).padStart(3,'0');
 }
 function _invMoney(n){ return _invCur==='USD' ? _usdFmt(n) : '₩'+(+n||0).toLocaleString(); }
@@ -45433,7 +45943,7 @@ function _renderInvPaymentSummary(){
   const barColor = isOver ? 'var(--red)' : isFull ? 'var(--grn)' : ratio>=50 ? 'var(--gold-lt)' : 'var(--blu)';
   const barWidth = Math.min(100, ratio);
   const statusText = isOver ? `🔴 초과 입금됨 (+${_invMoney((totalPaid-total))})`
-    : isFull ? '✓ 100% 입금완료 — 청구완료 + 재고 자동 차감 처리됩니다'
+    : isFull ? ((document.getElementById('siv_fromQuote')||{}).value ? '✓ 100% 입금완료' : '✓ 100% 입금완료 — 청구완료 + 재고 자동 차감 처리됩니다')
     : ratio>0 ? `진행중 — 잔금 ${_invMoney(remaining)}` 
     : '입금 대기 중';
   // 선금 알림 — 월말 합본 청구서에서 자동 차감됨을 안내
@@ -45849,6 +46359,22 @@ async function saveStandaloneInvoice(){
       _stockApplied: false,
       _ts: Date.now(), // ⏱ LWW: 신규 발행분도 명시적 타임스탬프 (서버 스냅샷에 밀리지 않도록)
     };
+    // 🌏 해외 견적에서 '입금 받음'으로 만든 명세서 — 견적과 연결 (재고 판매 아님)
+    const _fromQuoteId = gv('siv_fromQuote') || '';
+    if(_fromQuoteId && !isFromOrder){
+      const _fq = quotes.find(x=>String(x.id)===String(_fromQuoteId));
+      invRec.quoteId = _fq ? _fq.id : _fromQuoteId;
+      invRec.quoteNo = _fq ? (_fq.no||'') : '';
+      // 📊 견적 단계 입금 = 개발비·샘플비 → 경영관리 '샘플·개발비 매출'로 분류 (invType에 '개발'/'샘플')
+      const _allDev = items.length && items.every(r=>/DEVELOPMENT|개발/i.test(String(r.name||'')));
+      invRec.invType = _allDev ? '해외 개발비' : '해외 샘플비';
+      invRec._isStandalone = false;
+    }
+    // 🌏 해외 발주 명세서(선금 입금 때 생성): 출고 전이므로 '선금 받은 미청구' — 출고완료 때 매출로 전환(_ordShipOnly)
+    if(_isUsd && isFromOrder && gv('siv_completeOrderOnIssue')!=='1'){
+      const _oo = orders.find(x=>String(x.id)===String(linkedOrdId));
+      if(!_oo || !isOrderShipped(_oo.status)) invRec._shipped = false;
+    }
     // 샘플 완료에서 진입한 경우 — 샘플 명세서로 마킹
     if(_isFromSampleComplete){
       invRec._fromSample = true;
@@ -45874,7 +46400,7 @@ async function saveStandaloneInvoice(){
     // 📦 재고 차감: 독립형 거래명세서 + 입금 100% 도달 시에만
     // (발주 기반은 발주서 자체로 재고 관리되므로 거래명세서가 추가 차감 X)
     let stockResult = { changed: [], notFound: [], negativeWarnings: [] };
-    if(!isFromOrder && ratio >= 100){
+    if(!isFromOrder && ratio >= 100 && !invRec.quoteId){   // 🌏 해외 견적 입금 명세서는 재고와 무관
       stockResult = applyInvoiceStockChange(items, -1);
       invRec._stockApplied = true;
     }
@@ -45887,6 +46413,7 @@ async function saveStandaloneInvoice(){
     invRec._invStage = inferInvStage(invRec);
     // 📌 발주 기반 + 청구 단계 진입 시 발주 선금 차감 (방식 C)
     if((invRec._invStage === 'billing' || invRec._invStage === 'done')
+       && !_isUsd   // 🌏 해외: 선금은 명세서 입금으로 기록하므로 발주 선금을 또 빼지 않음
        && typeof applyOrderPrepaidToInvoice === 'function'){
       const _ded = applyOrderPrepaidToInvoice(invRec);
       if(_ded > 0) console.log('[선금] 명세서 발행 — 선금 차감 ₩'+_ded.toLocaleString()+' · 청구액 ₩'+(invRec.chargeAmount||0).toLocaleString());
@@ -45894,7 +46421,7 @@ async function saveStandaloneInvoice(){
 
     // 📦 발주 기반 + 입금 100% 도달 → 발주서 자동 출고완료 트리거
     let autoCompleteResult = { autoCompleted: false, order: null };
-    if(isFromOrder && ratio >= 100){
+    if(isFromOrder && ratio >= 100 && !(_isUsd && invRec._shipped === false)){   // 🌏 해외 선금 100%여도 출고 전엔 매출·출고 처리 안 함
       autoCompleteResult = checkAutoCompleteShipment(invRec);
       // 100% 입금이면 그 명세서는 done으로
       invRec._invStage = 'done';
@@ -46164,6 +46691,7 @@ function deleteStandaloneInvoice(){
 function openQuotePreview(idOrInline){
   const q = quotes.find(x=>String(x.id)===String(idOrInline));
   if(!q){ showToast('⚠ 견적서를 찾을 수 없습니다','var(--red)'); return; }
+  if(_qtIsUsd(q)){ _qtOpenProforma(q); return; }   // 🌏 해외 = PROFORMA INVOICE
   const html = buildQuoteHtml(q);
   // PDF 파일명: 이니셜+MMDD_견적서 형식 우선 (예: VT0507_견적서)
   // 고객사 매칭 실패 또는 이니셜 없으면 견적번호로 fallback
@@ -51182,7 +51710,10 @@ function calcPnL(){
   cogsR = rev>0 ? cogsAll/rev*100 : 0;
 
   document.getElementById('p-rev').textContent    = won(rev);
-  document.getElementById('p-rev-s').textContent  = '납품 '+won(revDelivery)+' · 샘플/개발비 '+won(revSample+revDev)+(revAS?' · AS '+won(revAS):'')+(revCommerce?' · 커머스 '+won(revCommerce):'');
+  // 🌏 해외 매출(달러) — 달러 원값과 환산 원화를 함께 표시
+  var _usdRev=0, _usdRevK=0; [].concat(S.sales||[], S.sample||[]).forEach(function(i){ if(i && i.cur==='USD'){ _usdRev+=(+i.usd||0); _usdRevK+=(+i.amount||0); } });
+  document.getElementById('p-rev-s').textContent  = '납품 '+won(revDelivery)+' · 샘플/개발비 '+won(revSample+revDev)+(revAS?' · AS '+won(revAS):'')+(revCommerce?' · 커머스 '+won(revCommerce):'')
+    +(_usdRev>0?' · 그중 해외 $'+(Math.round(_usdRev*100)/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})+' (= '+won(_usdRevK)+', 환율 '+rate.toLocaleString()+')':'');
   document.getElementById('p-cogs').textContent   = won(cogsAll);
   document.getElementById('p-cogs-s').textContent = pct(cogsR);
   document.getElementById('p-fx').textContent     = won(fx);
@@ -53730,9 +54261,28 @@ return {
       var salesItems = [];   // 납품 매출
       var sampleItems = [];  // 샘플/개발비
 
+      // 🌏 해외(USD) 명세서: 달러 원값 × 경영관리 달러 환율로만 원화 합산
+      var _mRate = parseFloat((document.getElementById('usd-rate')||{}).value)||0;
+      if(!(_mRate>0)) _mRate = (typeof _invDefaultRate==='function') ? _invDefaultRate() : 1350;
       counted.forEach(function(v){
         var vendor = v.vendor || '';
         var dateStr = v.issuedAt || (per+'-01');
+        if(!v._isConsolidated && typeof _invIsUsd==='function' && _invIsUsd(v)){
+          var _vr = (typeof _invRateOf==='function') ? _invRateOf(v) : (+v.rate||_mRate);
+          var _rowsU = (Array.isArray(v.items)?v.items:[]).filter(function(r){ return r && (r.name||r.code); });
+          var _isSmp = !!v._fromSample || /샘플|개발/.test(v.invType||'');
+          if(_isSmp){
+            var _tu = (typeof _invTotalUsd==='function') ? _invTotalUsd(v) : (+v.totalUsd||0);
+            var _isDev = /개발/.test(v.invType||'') || /개발|DEVELOPMENT/i.test(v.itemSummary||'');
+            sampleItems.push({date:dateStr, prod:(v.itemSummary||v.invType||'샘플/개발비'), pcode:v.ciNo||v.ordNo||'', qty:1, price:Math.round(_tu*_mRate), amount:Math.round(_tu*_mRate), usd:_tu, cur:'USD', cust:vendor, isDev:_isDev, type:_isDev?'개발비':'샘플원가'});
+          } else {
+            _rowsU.forEach(function(r){
+              var q=(+r.qty)||1, pu=(r.unitUsd!=null)?(+r.unitUsd):((+r.unit||0)/_vr), ua=Math.round(q*pu*100)/100;
+              salesItems.push({date:dateStr, cust:vendor, prod:(r.name||v.itemSummary||''), pcode:(r.code||v.ordNo||''), qty:q, price:Math.round(pu*_mRate), amount:Math.round(ua*_mRate), usd:ua, cur:'USD', memo:'해외 $'+ua.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})});
+            });
+          }
+          return;
+        }
         // 합본청구서: 청구액(chargeAmount) 또는 공급가액 기준
         if(v._isConsolidated){
           var amt = (+v.supplyAmt) || ((+v.chargeAmount) ? Math.round((+v.chargeAmount)/1.1) : 0) || (+v.total ? Math.round((+v.total)/1.1) : 0);
