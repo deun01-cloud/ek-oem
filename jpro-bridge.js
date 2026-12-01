@@ -13,7 +13,8 @@
   var ACCT_DB = '3bf01c81f1b542228a829b6b37dfa218';   // 🔐 J-PRO 계정
   var ACCT_URL = 'https://www.notion.so/' + ACCT_DB;
   var POLL_MS = 3 * 60 * 1000;
-  var state = { msgs: [], pending: 0, open: false, busy: false };
+  var state = { msgs: [], pending: 0, open: false, busy: false, att: {} };   // att: 답변에 붙일 사진 {메시지id: [{name,url,type,up}]}
+  var ATT_MAX = 10;
 
   function ready(){
     return typeof notionCfg !== 'undefined' && notionCfg && notionCfg.workerUrl &&
@@ -23,6 +24,7 @@
   function txt(p, k){ var v = p && p.properties && p.properties[k]; if (!v) return ''; var a = v.title || v.rich_text || []; return a.map(function(x){ return x.plain_text || ''; }).join(''); }
   function sel(p, k){ var v = p && p.properties && p.properties[k]; return (v && v.select && v.select.name) || ''; }
   function rt(s){ return { rich_text: [{ text: { content: String(s || '').slice(0, 1900) } }] }; }
+  function rtLong(s){ s = String(s || ''); var o = []; for (var i = 0; i < s.length && o.length < 90; i += 1900) o.push({ text: { content: s.slice(i, i + 1900) } }); return { rich_text: o.length ? o : [{ text: { content: '' } }] }; }
 
   // 1) 접수 가져오기 — 최근 45일 안에 포털로 들어온 건만 조회 (이미 있는 건은 건너뜀)
   async function importOrders(){
@@ -70,7 +72,12 @@
       p.style.cssText = 'position:fixed;left:16px;bottom:calc(64px + env(safe-area-inset-bottom,0px));z-index:9000;width:min(440px,calc(100vw - 32px));max-height:70vh;overflow:auto;background:var(--bg,#fff);color:var(--t1,#111);border:1px solid var(--bd,#ddd);border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.2);padding:14px;font-size:13px';
       document.body.appendChild(p);
       p.addEventListener('click', onPanelClick);
+      p.addEventListener('change', onPanelChange);
+      p.addEventListener('paste', onPanelPaste);
     }
+    // [2026-12-01] 3분마다 다시 그릴 때 쓰던 답변 글이 지워지지 않게 보관
+    var keep = {};
+    p.querySelectorAll('[data-id]').forEach(function(r){ var t = r.querySelector('textarea'); if (t && t.value) keep[r.getAttribute('data-id')] = t.value; });
     var rows = state.msgs.map(function(m){
       var d = String(m.created_time || '').slice(5, 16).replace('T', ' ');
       return '<div data-id="' + m.id + '" style="border-top:1px solid var(--bd,#eee);padding:10px 0;display:flex;flex-direction:column;gap:6px">'
@@ -78,12 +85,56 @@
         + '<div style="white-space:pre-wrap">' + esc(txt(m, '내용')) + '</div>'
         + jpThumbs(m)
         + photoLinks(txt(m, '사진JSON'))
-        + '<textarea rows="2" placeholder="답변 (고객 화면 소통 기록에 바로 보입니다)" style="width:100%;box-sizing:border-box;border:1px solid var(--bd,#ccc);border-radius:8px;padding:6px 8px;font:inherit;background:transparent;color:inherit"></textarea>'
-        + '<div style="display:flex;gap:6px;justify-content:flex-end"><button type="button" data-act="ok" style="' + btnCss(false) + '">확인만</button><button type="button" data-act="reply" style="' + btnCss(true) + '">답변 보내기</button></div></div>';
+        + '<textarea rows="2" placeholder="답변 (고객 화면 소통 기록에 바로 보입니다 · 사진은 붙여넣기도 됩니다)" style="width:100%;box-sizing:border-box;border:1px solid var(--bd,#ccc);border-radius:8px;padding:6px 8px;font:inherit;background:transparent;color:inherit"></textarea>'
+        + '<div data-att-strip style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' + attHtml(m.id) + '</div>'
+        + '<div style="display:flex;gap:6px;justify-content:flex-end;align-items:center"><label style="' + btnCss(false) + ';margin-right:auto;display:inline-flex;align-items:center;gap:4px">📷 사진 첨부<input type="file" accept="image/*" multiple data-att style="display:none"></label><button type="button" data-act="ok" style="' + btnCss(false) + '">확인만</button><button type="button" data-act="reply" style="' + btnCss(true) + '">답변 보내기</button></div></div>';
     }).join('');
     p.innerHTML = '<div style="display:flex;align-items:center;gap:8px"><b style="font-size:15px">J-PRO 고객 문의</b><span style="margin-left:auto"></span><button type="button" data-act="close" style="' + btnCss(false) + '">닫기</button></div>'
       + (state.pending ? '<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(241,90,36,.1)">가입 대기 ' + state.pending + '명 · <a href="' + ACCT_URL + '" target="_blank" rel="noopener">계정 DB에서 승인</a> (이니셜 넣고 상태를 "승인"으로)</div>' : '')
       + (rows || '<div style="padding:12px 0;color:#888">새 문의가 없습니다.</div>');
+    Object.keys(keep).forEach(function(id){ var r = p.querySelector('[data-id="' + id + '"] textarea'); if (r) r.value = keep[id]; });
+  }
+  // [2026-12-01] 답변 사진 첨부 — 고르거나 붙여넣으면 바로 R2에 올리고, 보낼 때 고객 문의와 같은 '사진JSON' 칸에 저장
+  function attHtml(id){
+    var a = state.att[id] || [];
+    return a.map(function(f, i){
+      return '<span style="position:relative;display:inline-block">'
+        + '<img src="' + esc(f.url || f.local) + '"' + (f.url ? ' data-zoom="' + esc(f.url) + '" data-cap="' + esc(f.name) + '"' : '') + ' alt="" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--bd,#ddd);background:#fff;' + (f.up ? 'opacity:.45' : 'cursor:zoom-in') + '">'
+        + (f.up ? '<span style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:700">올리는 중</span>'
+                : '<button type="button" data-act="unatt" data-i="' + i + '" title="빼기" style="position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;border:0;background:#333;color:#fff;font-size:12px;line-height:20px;padding:0;cursor:pointer">×</button>')
+        + '</span>';
+    }).join('');
+  }
+  function paintAtt(id){ var s = document.querySelector('#jproInbox [data-id="' + id + '"] [data-att-strip]'); if (s) s.innerHTML = attHtml(id); }
+  async function addAtt(id, files){
+    files = Array.prototype.filter.call(files || [], function(f){ return f && /^image\//.test(f.type || ''); });
+    if (!files.length) return;
+    var a = state.att[id] = state.att[id] || [];
+    if (a.length + files.length > ATT_MAX){ try { showToast('사진은 한 답변에 ' + ATT_MAX + '장까지 붙일 수 있습니다', 'var(--org)', 3000); } catch (_) {} files = files.slice(0, Math.max(0, ATT_MAX - a.length)); }
+    await Promise.all(files.map(async function(file){
+      var item = { name: file.name || ('사진_' + Date.now() + '.jpg'), type: file.type, up: true, local: URL.createObjectURL(file) };
+      a.push(item); paintAtt(id);
+      var r = null;
+      try { r = await uploadFileToR2(file); } catch (_) {}
+      if (r && r.publicUrl){ item.url = r.publicUrl; item.up = false; }
+      else { var k = a.indexOf(item); if (k >= 0) a.splice(k, 1); try { showToast('⚠ 사진을 올리지 못했습니다: ' + item.name, 'var(--red)', 4000); } catch (_) {} }
+      try { URL.revokeObjectURL(item.local); } catch (_) {} delete item.local;
+      paintAtt(id);
+    }));
+  }
+  function onPanelChange(e){
+    var inp = e.target; if (!inp || !inp.matches || !inp.matches('input[data-att]')) return;
+    var row = inp.closest('[data-id]'); if (!row) return;
+    var files = Array.prototype.slice.call(inp.files || []); inp.value = '';
+    addAtt(row.getAttribute('data-id'), files);
+  }
+  function onPanelPaste(e){
+    var row = e.target && e.target.closest && e.target.closest('[data-id]'); if (!row) return;
+    var items = (e.clipboardData && e.clipboardData.items) || [], files = [];
+    for (var i = 0; i < items.length; i++){ if (items[i].kind === 'file' && /^image\//.test(items[i].type)){ var f = items[i].getAsFile(); if (f) files.push(f); } }
+    if (!files.length) return;
+    e.preventDefault();
+    addAtt(row.getAttribute('data-id'), files);
   }
   function btnCss(pri){ return 'border:1px solid ' + (pri ? '#f15a24' : 'var(--bd,#ccc)') + ';background:' + (pri ? '#f15a24' : 'transparent') + ';color:' + (pri ? '#fff' : 'inherit') + ';border-radius:8px;padding:5px 10px;font-weight:600;cursor:pointer;font-size:12px'; }
   function photoLinks(s){
@@ -135,20 +186,29 @@
     var b = e.target.closest('button'); if (!b) return;
     var act = b.getAttribute('data-act');
     if (act === 'close'){ closePanel(); return; }
-    var row = b.closest('[data-id]'); if (!row || state.busy) return;
+    var row = b.closest('[data-id]');
+    if (act === 'unatt'){ if (row){ var la = state.att[row.getAttribute('data-id')] || []; la.splice(+b.getAttribute('data-i'), 1); paintAtt(row.getAttribute('data-id')); } return; }
+    if (act !== 'ok' && act !== 'reply') return;
+    if (!row || state.busy) return;
     var m = state.msgs.find(function(x){ return x.id === row.getAttribute('data-id'); }); if (!m) return;
     var reply = (row.querySelector('textarea').value || '').trim();
-    if (act === 'reply' && !reply){ row.querySelector('textarea').focus(); return; }
+    var att = state.att[m.id] || [];
+    if (act === 'reply' && att.some(function(f){ return f.up; })){ try { showToast('사진을 올리는 중입니다 — 잠시 후 다시 눌러 주세요', 'var(--org)', 2500); } catch (_) {} return; }
+    var pics = att.filter(function(f){ return f.url; }).map(function(f){ return { name: f.name, url: f.url, type: f.type || 'image/jpeg' }; });
+    if (act === 'reply' && !reply && !pics.length){ row.querySelector('textarea').focus(); return; }
+    if (act === 'reply' && !reply) reply = '사진 ' + pics.length + '장';
     state.busy = true; b.disabled = true; b.textContent = '보내는 중…';
     try {
       if (act === 'reply'){
         var r = await nCreate(MSG_DB, { '내용': { title: [{ text: { content: reply.slice(0, 1900) } }] }, '이니셜': rt(txt(m, '이니셜')), '대상': { select: { name: sel(m, '대상') || '샘플' } },
-          '대상번호': rt(txt(m, '대상번호')), '작성': { select: { name: 'EK' } }, '작성자': rt('EK'), '확인': { checkbox: true } });
+          '대상번호': rt(txt(m, '대상번호')), '작성': { select: { name: 'EK' } }, '작성자': rt('EK'), '확인': { checkbox: true },
+          '사진JSON': rtLong(pics.length ? JSON.stringify(pics) : '') });
         if (!r) throw new Error('답변을 저장하지 못했습니다');
       }
       var u = await notionCall('PATCH', '/pages/' + m.id, { properties: { '확인': { checkbox: true } } }, { bypassCircuit: true });
       if (!u) throw new Error('확인 표시를 저장하지 못했습니다');
       state.msgs = state.msgs.filter(function(x){ return x.id !== m.id; });
+      if (act === 'reply') delete state.att[m.id];
       try { showToast(act === 'reply' ? '답변을 보냈습니다' : '확인했습니다', 'var(--grn)', 2000); } catch (_) {}
       paint();
     } catch (err){
