@@ -47857,6 +47857,29 @@ var NOTION_SAMPLE_DB  = 'd0d0aa39950c4c1a951d2e91f61de267';
 var NOTION_COGS_DB    = '9b992d33c1ee453f98432e6ed9e27831';
 // [신규] 업로드 파일 보관 DB
 var NOTION_FILES_DB   = '047843c7d461464babb69c13a98a4dc2';
+// 📄 노션 DB 전체 조회 (페이지네이션). Notion 쿼리는 1회 최대 100건이라
+//    한 번만 부르면 100건을 넘는 달의 데이터가 잘려서, 못 본 항목을 새로 만들며 중복이 불어났다.
+//    기존 코드가 fetch 응답처럼 쓰도록 {ok, status, json()} 모양으로 돌려준다.
+async function _nQueryAll(db, body){
+  var all = [], cursor = null, guard = 0, lastStatus = 200;
+  do{
+    var b = Object.assign({}, body||{}, {page_size:100});
+    if(cursor) b.start_cursor = cursor; else delete b.start_cursor;
+    var r = await fetch(NOTION_PROXY+'/databases/'+db+'/query',{method:'POST', headers:{'Content-Type':'application/json','Notion-Version':'2022-06-28'}, body:JSON.stringify(b)});
+    lastStatus = r.status;
+    if(!r.ok){
+      if(!all.length) return r;   // 첫 페이지부터 실패 → 원래 응답 그대로 (호출부의 실패 처리 유지)
+      // 중간 페이지 실패 → 불완전한 목록으로 저장/중복정리하면 위험하므로 실패로 돌려준다
+      return { ok:false, status:r.status, json: async function(){ return {results:[], has_more:false}; } };
+    }
+    var d = await r.json();
+    (d.results||[]).forEach(function(p){ all.push(p); });
+    cursor = d.has_more ? d.next_cursor : null;
+    guard++;
+  }while(cursor && guard < 200);
+  return { ok:true, status:lastStatus, json: async function(){ return {results:all, has_more:false}; } };
+}
+
 
 var S = {
   sales:null, sample:null, ek:null, exp:null, cn:null, cnList:[],
@@ -49675,7 +49698,7 @@ async function editInvoiceVendor(idsCsv, val){
       if(rep && rep.invNo){
         var p=rep.period||document.getElementById('g-period').value;
         if(p){
-          var q=await fetch(NOTION_PROXY+'/databases/'+NOTION_COGS_DB+'/query',{method:'POST',headers:{'Content-Type':'application/json','Notion-Version':'2022-06-28'},body:JSON.stringify({page_size:100, filter:{ and:[ {property:'구분', rich_text:{equals:'중국인보이스'}}, {property:'기간', rich_text:{equals:p}} ] }})});
+          var q=await _nQueryAll(NOTION_COGS_DB, {filter:{ and:[ {property:'구분', rich_text:{equals:'중국인보이스'}}, {property:'기간', rich_text:{equals:p}} ] }});
           if(q.ok){ var qd=await q.json(); var dupTag='INVKEY:'+rep.invNo; (qd.results||[]).forEach(function(pg){ var bg=pg.properties&&pg.properties['비고']&&pg.properties['비고'].rich_text&&pg.properties['비고'].rich_text[0]?pg.properties['비고'].rich_text[0].plain_text:''; if(bg.indexOf(dupTag)>=0 && !pg.archived){ fetch(NOTION_PROXY+'/pages/'+pg.id,{method:'PATCH',headers:{'Content-Type':'application/json','Notion-Version':'2022-06-28'},body:JSON.stringify({properties:{'거래처':{rich_text:[{text:{content:vendor}}]}}})}); } }); }
         }
       }
@@ -49720,7 +49743,7 @@ async function editInvoiceUsd(idsCsv, val){
     try{
       var dupTag = 'INVKEY:'+(rep.invNo||rep.pageId||ids[0]);
       // 기존 동일 인보이스 COGS 행 찾기
-      var q = await fetch(NOTION_PROXY+'/databases/'+NOTION_COGS_DB+'/query',{method:'POST',headers:{'Content-Type':'application/json','Notion-Version':'2022-06-28'},body:JSON.stringify({page_size:100, filter:{ and:[ {property:'구분', rich_text:{equals:'중국인보이스'}}, {property:'기간', rich_text:{equals:invPeriod}} ] }})});
+      var q = await _nQueryAll(NOTION_COGS_DB, {filter:{ and:[ {property:'구분', rich_text:{equals:'중국인보이스'}}, {property:'기간', rich_text:{equals:invPeriod}} ] }});
       var existId='';
       if(q.ok){ var qd=await q.json(); (qd.results||[]).forEach(function(p){ var bg=p.properties&&p.properties['비고']&&p.properties['비고'].rich_text&&p.properties['비고'].rich_text[0]?p.properties['비고'].rich_text[0].plain_text:''; if(!p.archived && !existId && (bg.indexOf(dupTag)>=0 || ids.some(function(id){ return bg.indexOf('SRC:'+id)>=0; }))) existId=p.id; }); }   // SRC: 업로드 파일 pageId로 연결된 행도 같은 인보이스
       var _vname = (rep.vendor||'').trim() || '중국공장';
@@ -52955,7 +52978,9 @@ async function syncCogsToNotion(period){
 
     // ── 이 기간의 서버 매입 행 1회 조회(지출/공장/직접입력 모두) ──
     var _srvExp=[], _cnManPages=[], _srvCn=[];
-    var qR = await fetch(NOTION_PROXY+'/databases/'+NOTION_COGS_DB+'/query',{method:'POST', headers:{'Content-Type':'application/json','Notion-Version':'2022-06-28'}, body:JSON.stringify({page_size:200, filter:{property:'기간', rich_text:{equals:period}}})});
+    var qR = await _nQueryAll(NOTION_COGS_DB, {filter:{property:'기간', rich_text:{equals:period}}});
+    // 서버 목록을 못 읽었으면 저장하지 않는다 — 빈 목록 기준으로 저장하면 모든 항목이 새로 만들어져 중복이 생긴다
+    if(!qR.ok) throw new Error('노션 매입원가 조회 실패('+qR.status+') — 중복 방지를 위해 저장을 건너뜀');
     if(qR.ok){
       var qD = await qR.json();
       (qD.results||[]).filter(function(p){return !p.archived;}).forEach(function(pg){
@@ -53099,7 +53124,7 @@ async function loadPeriodFromNotion(period, silent){
 
     // ⚡ 세 개의 독립 쿼리(매출/샘플/매입)를 병렬로 동시에 호출 → 순차 대기(약 4초) 제거
     var _q = function(db, pageSize){
-      return fetch(NOTION_PROXY+'/databases/'+db+'/query',{method:'POST', headers:{'Content-Type':'application/json','Notion-Version':'2022-06-28'}, body:JSON.stringify({page_size:pageSize, filter:{property:'기간', rich_text:{equals:period}}})});
+      return _nQueryAll(db, {filter:{property:'기간', rich_text:{equals:period}}});
     };
     var _results = await Promise.all([
       _q(NOTION_SALES_DB,100).catch(function(){return null;}),
@@ -53388,7 +53413,7 @@ function sanitizeRecord(rec){
 // 이 기간의 공장 인보이스(cn)·직접입력(manual) 목록만 노션에서 다시 읽는다 (매출/지출은 건드리지 않음)
 async function _loadCnManualForPeriod(period){
   try{
-    var r = await fetch(NOTION_PROXY+'/databases/'+NOTION_COGS_DB+'/query',{method:'POST', headers:{'Content-Type':'application/json','Notion-Version':'2022-06-28'}, body:JSON.stringify({page_size:200, filter:{property:'기간', rich_text:{equals:period}}})});
+    var r = await _nQueryAll(NOTION_COGS_DB, {filter:{property:'기간', rich_text:{equals:period}}});
     if(!r.ok) return false;
     var d = await r.json();
     var rate = parseFloat((document.getElementById('usd-rate')||{}).value)||1350;
