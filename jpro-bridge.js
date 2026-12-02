@@ -432,7 +432,7 @@
 (function(){
   'use strict';
   var MSG_DB = '7ca0d97e78b64790ba802b7e2c0544f5';   // 💬 J-PRO 소통기록
-  var st = { open: false, busy: false, showSent: false, tf: 'open', q: '' };   // tf: 영업 > 견적 요청 탭 필터
+  var st = { open: false, busy: false, showSent: false, tf: 'open', q: '', exp: {} };   // tf: 영업 > 견적 요청 탭 필터
   function ok(){ return typeof samples !== 'undefined' && Array.isArray(samples) && typeof quotes !== 'undefined' && typeof isJproQuoteReq === 'function'; }
   function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
   function toast(m, c, ms){ try { showToast(m, c || 'var(--grn)', ms || 3000); } catch (_) {} }
@@ -499,13 +499,14 @@
   }
   function attHtml(s){
     var a = attFiles(s); if (!a.length) return '';
-    return '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">'
+    var dlBtn = function(i, nm){ return '<button type="button" data-act="dl" data-i="' + i + '" title="받기: ' + esc(nm) + '" style="position:absolute;right:4px;bottom:4px;width:22px;height:22px;border-radius:6px;border:0;background:rgba(0,0,0,.55);color:#fff;font-size:11px;line-height:22px;padding:0;cursor:pointer">⬇</button>'; };
+    return '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">'
       + a.map(function(f, i){
         return f.img
-          ? '<span style="position:relative;display:inline-block"><img src="' + esc(f.url) + '" data-zoom="' + i + '" title="' + esc(f.name) + ' — 누르면 크게" loading="lazy" alt="" style="width:44px;height:44px;object-fit:cover;border-radius:6px;border:1px solid var(--bd,#ddd);background:#fff;cursor:zoom-in"><button type="button" data-act="dl" data-i="' + i + '" title="받기: ' + esc(f.name) + '" style="position:absolute;right:-5px;bottom:-5px;width:18px;height:18px;border-radius:50%;border:0;background:#333;color:#fff;font-size:10px;line-height:18px;padding:0;cursor:pointer">⬇</button></span>'
-          : '<button type="button" data-act="dl" data-i="' + i + '" title="받기" style="border:1px solid var(--bd,#ccc);background:transparent;color:inherit;border-radius:6px;padding:3px 8px;font-size:11.5px;cursor:pointer;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📎 ' + esc(f.name) + ' ⬇</button>';
+          ? '<span style="position:relative;display:inline-block;width:64px;height:64px;border-radius:8px;overflow:hidden;border:1px solid var(--bdr,#e5e5e5);background:#fff"><img src="' + esc(f.url) + '" data-zoom="' + i + '" title="' + esc(f.name) + ' — 누르면 크게" loading="lazy" alt="" style="width:100%;height:100%;object-fit:cover;cursor:zoom-in;display:block">' + dlBtn(i, f.name) + '</span>'
+          : '<button type="button" data-act="dl" data-i="' + i + '" title="받기: ' + esc(f.name) + '" style="display:inline-flex;align-items:center;gap:6px;height:36px;border:1px solid var(--bdr,#ddd);background:#fff;color:inherit;border-radius:8px;padding:0 10px;font-size:12px;cursor:pointer;max-width:240px"><span>📎</span><span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + esc(f.name) + '</span><span style="color:#b7791f;font-weight:700">⬇</span></button>';
       }).join('')
-      + (a.length > 1 ? '<button type="button" data-act="dlall" style="border:0;background:none;color:#b7791f;font-weight:700;font-size:12px;cursor:pointer;padding:2px 4px">⬇ 모두 받기 (' + a.length + ')</button>' : '')
+      + (a.length > 1 ? '<button type="button" data-act="dlall" style="height:36px;border:1px solid #b7791f;background:transparent;color:#b7791f;font-weight:700;font-size:12px;cursor:pointer;padding:0 10px;border-radius:8px">⬇ 모두 받기 (' + a.length + ')</button>' : '')
       + '</div>';
   }
   function zoom(f){
@@ -621,29 +622,52 @@
     if (st.open) open();
   }
   function close(){ st.open = false; var p = document.getElementById('jproQuote'); if (p) p.remove(); }
+  function badgeHtml(txt, bg, fg){ return '<span style="background:' + bg + ';color:' + fg + ';border-radius:5px;padding:1px 7px;font-size:11px;font-weight:700;white-space:nowrap;flex:0 0 auto">' + esc(txt) + '</span>'; }
+  function iniHtml(s){
+    var ini = String(s.manager || '').trim().toUpperCase().slice(0, 3), col = '#64748b';
+    try { if (typeof vendorColor === 'function') col = vendorColor(s.manager) || col; } catch (_) {}
+    return '<span style="background:' + esc(col) + ';color:#fff;border-radius:5px;padding:1px 6px;font-size:11px;font-weight:700;flex:0 0 auto">' + esc(ini || '?') + '</span>';
+  }
+  // [2026-12-02] 목록은 두 줄(제목·상태 / 요약)로 깔끔하게, 메모·첨부·나머지 버튼은 「열어보기」에서
   function row(s){
-    var o = parse(s), q = quoteOf(s), sent = sentOf(s), img = firstImg(s), att = attFiles(s), n = att.length;
-    var past = pastLabel(s);
-    var badge = past ? '<span style="background:var(--s2,#eee);color:#666;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700">' + esc(past) + '</span>' + (sent ? ' <span style="color:#1e6b3a;font-size:11px">회신 ' + esc(sent.at || '') + ' · ' + esc(sent.no || '') + '</span>' : '')
-      : !q ? '<span style="background:#fde7c4;color:#8a5a00;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700">새 요청</span>'
-      : !sent ? '<span style="background:#e0ecfb;color:#1d4f91;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700">견적서 ' + esc(q.no || '') + ' · 회신 전</span>'
-      : '<span style="background:#ddf3e4;color:#1e6b3a;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700">회신함 ' + esc(sent.at || '') + ' · ' + esc(sent.no || '') + '</span>';
-    var facts = [o.combos.length ? '비교: ' + o.combos.join(' / ') : '', o.qty ? '예상 수량 ' + o.qty : '', o.target ? '목표 단가 ' + o.target : ''].filter(Boolean).join(' · ');
-    var acts = past ? (q ? '<button type="button" data-act="openq" style="' + css(false) + '">견적서 열기 ' + esc(q.no || '') + '</button>' : '')
+    var o = parse(s), q = quoteOf(s), sent = sentOf(s), img = firstImg(s), att = attFiles(s), n = att.length, past = pastLabel(s);
+    var isOpen = !!st.exp[String(s.id)];
+    var badge = past ? badgeHtml(past, 'var(--s2,#eee)', '#666')
+      : !q ? badgeHtml('새 요청', '#fde7c4', '#8a5a00')
+      : !sent ? badgeHtml('회신 전 · ' + (q.no || '견적서'), '#e0ecfb', '#1d4f91')
+      : badgeHtml('회신함 ' + (sent.at || ''), '#ddf3e4', '#1e6b3a');
+    var summary = [o.combos.length ? o.combos.join(' / ') : '', o.qty ? '수량 ' + o.qty : '', o.target ? '목표 ' + o.target : ''].filter(Boolean).join(' · ');
+    var meta = [clientName(s), s.reqDate || '', n ? '📎 ' + n : ''].filter(Boolean).join(' · ');
+    var primary = past ? (q ? '<button type="button" data-act="openq" style="' + css(false) + '">견적서 ' + esc(q.no || '') + '</button>' : '')
       : !q ? '<button type="button" data-act="make" style="' + css(true) + '">견적서로 만들기</button>'
-      : '<button type="button" data-act="openq" style="' + css(false) + '">견적서 열기</button><button type="button" data-act="send" style="' + css(!sent) + '">' + (sent ? '다시 회신' : '고객에게 회신') + '</button>';
-    return '<div data-id="' + esc(s.id) + '" style="border-top:1px solid var(--bd,#eee);padding:10px 0;display:flex;gap:10px">'
-      + (img ? '<img src="' + esc(img) + '" data-zoom="0" alt="" style="cursor:zoom-in;width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--bd,#ddd);background:#fff;flex:0 0 auto">' : '<div style="width:56px;height:56px;border-radius:8px;background:var(--s2,#f3f3f3);flex:0 0 auto"></div>')
-      + '<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">'
-      + '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><b>' + esc(String(s.manager || '').toUpperCase()) + '</b> ' + esc(title(s)) + ' ' + badge + '</div>'
-      + '<div style="color:#777;font-size:12px">' + esc(clientName(s)) + ' · ' + esc(s.reqDate || '') + (n ? ' · 첨부 ' + n + '개' : ' · 첨부 없음') + (code(s) ? ' · <span style="font-family:monospace">' + esc(code(s)) + '</span>' : '') + '</div>'
-      + (facts ? '<div style="font-size:12px">' + esc(facts) + '</div>' : '')
-      + (o.memo.length ? '<div style="font-size:12px;color:#555;white-space:pre-wrap;max-height:4.2em;overflow:hidden" title="' + esc(o.memo.join('\n')) + '">' + esc(o.memo.join('\n')) + '</div>' : '')
-      + attHtml(s)
-      + '<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;margin-top:2px">'
-      + (past ? acts : '<button type="button" data-act="drop" style="' + css(false) + ';margin-right:auto;color:#999">진행 안 함</button>'
-      + acts + '<button type="button" data-act="sample" style="' + css(false) + '">샘플 의뢰로 전환</button>') + '</div>'
-      + '</div></div>';
+      : !sent ? '<button type="button" data-act="send" style="' + css(true) + '">고객에게 회신</button>'
+      : '<button type="button" data-act="sample" style="' + css(false) + '">샘플 의뢰로 전환</button>';
+    var one = 'white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0';
+    var head = '<div data-act="exp" style="display:flex;gap:12px;align-items:center;cursor:pointer;padding:10px 4px">'
+      + (img ? '<img src="' + esc(img) + '" alt="" loading="lazy" style="width:44px;height:44px;object-fit:cover;border-radius:8px;border:1px solid var(--bdr,#e5e5e5);background:#fff;flex:0 0 auto">' : '<div style="width:44px;height:44px;border-radius:8px;background:var(--s2,#f3f3f3);flex:0 0 auto"></div>')
+      + '<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:3px">'
+      +   '<div style="display:flex;gap:6px;align-items:center;min-width:0">' + iniHtml(s) + '<b style="' + one + ';font-size:13.5px">' + esc(title(s)) + '</b>' + badge + '<span style="' + one + ';color:var(--t3,#999);font-size:12px;margin-left:2px">' + esc(meta) + '</span></div>'
+      +   '<div style="' + one + ';font-size:12px;color:var(--t2,#555)">' + esc(summary || o.memo[0] || '') + '</div>'
+      + '</div>'
+      + '<div style="display:flex;gap:6px;align-items:center;flex:0 0 auto">' + primary
+      +   '<span style="color:var(--t3,#999);font-size:12px;width:56px;text-align:right">' + (isOpen ? '접기 ▴' : '열어보기 ▾') + '</span></div>'
+      + '</div>';
+    var body = '';
+    if (isOpen){
+      var acts = past ? '' : '<button type="button" data-act="drop" style="' + css(false) + ';color:#999">진행 안 함</button><span style="flex:1"></span>'
+        + (q ? '<button type="button" data-act="openq" style="' + css(false) + '">견적서 열기</button>' : '')
+        + (q ? '<button type="button" data-act="send" style="' + css(false) + '">' + (sent ? '다시 회신' : '고객에게 회신') + '</button>' : '')
+        + '<button type="button" data-act="sample" style="' + css(false) + '">샘플 의뢰로 전환</button>';
+      var dl = function(k, v){ return v ? '<div style="display:flex;gap:10px;font-size:12px;line-height:1.6"><span style="color:var(--t3,#999);width:64px;flex:0 0 auto">' + k + '</span><span style="flex:1;min-width:0;white-space:pre-wrap;word-break:break-word">' + esc(v) + '</span></div>' : ''; };
+      body = '<div style="margin:0 4px 12px 60px;padding:10px 12px;border-radius:8px;background:var(--s1,#faf8f4);display:flex;flex-direction:column;gap:8px">'
+        + '<div>' + dl('고객사', clientName(s) + (o.by ? ' · ' + o.by : '')) + dl('번호', code(s)) + dl('비교', o.combos.join(' / ')) + dl('예상 수량', o.qty) + dl('목표 단가', o.target)
+        + (sent ? dl('회신', (sent.no || '') + ' · ' + (sent.at || '') + ' · ' + (sent.lines || []).map(function(l){ return l[0] + ' ' + l[1] + ' ' + price(l[2], sent.cur); }).join(', ')) : '')
+        + dl('요청 사항', o.memo.concat(o.extra).join('\n')) + '</div>'
+        + (n ? '<div><div style="font-size:12px;color:var(--t3,#999);margin-bottom:4px">첨부 ' + n + '개</div>' + attHtml(s) + '</div>' : '')
+        + (acts ? '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' + acts + '</div>' : '')
+        + '</div>';
+    }
+    return '<div data-id="' + esc(s.id) + '" style="border-top:1px solid var(--bdr,#eee)">' + head + body + '</div>';
   }
   function open(){
     st.open = true;
@@ -665,7 +689,8 @@
   function onClick(e){
     var z = e.target.closest('img[data-zoom]');
     if (z){ var zr = z.closest('[data-id]'), zs = zr && samples.find(function(x){ return String(x.id) === zr.getAttribute('data-id'); }); if (zs){ var zf = attFiles(zs).filter(function(f){ return f.img; }), zi = attFiles(zs)[+z.getAttribute('data-zoom')]; zoom(zi && zi.img ? zi : zf[0] || { url: z.src, name: '' }); } return; }
-    var b = e.target.closest('button'); if (!b) return;
+    var b = e.target.closest('button');
+    if (!b){ var hd = e.target.closest('[data-act="exp"]'); if (hd){ var er = hd.closest('[data-id]'), k = er && er.getAttribute('data-id'); if (k){ st.exp[k] = !st.exp[k]; if (document.getElementById('jproQrView') && document.getElementById('jproQrView').contains(hd)) refreshTab(); else if (st.open) open(); } } return; }
     var act = b.getAttribute('data-act');
     if (act === 'close'){ close(); return; }
     if (act === 'tab'){ close(); try { switchTab('sales'); } catch (_) {} try { setSalesSubTab('quotereq'); } catch (_) {} return; }
