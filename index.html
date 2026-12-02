@@ -22454,7 +22454,7 @@ async function deleteQuoteFromNotion(qt){
 
 // ── Sales data (declared early to avoid TDZ) ──
 let clients=[], proposals=[], projects=[], quotes=[];
-let _salesInited=false, _salesSubTab=(function(){try{const t=localStorage.getItem('ek3_salesSubTab');return ['quotes','clients','factories','salestool'].includes(t)?t:'quotes';}catch(e){return 'quotes';}})(); // 신규 제안·제안서 생성기·고객사 문의 탭 삭제(2026-11-06)
+let _salesInited=false, _salesSubTab=(function(){try{const t=localStorage.getItem('ek3_salesSubTab');return ['quotes','quotereq','clients','factories','salestool'].includes(t)?t:'quotes';}catch(e){return 'quotes';}})(); // 신규 제안·제안서 생성기·고객사 문의 탭 삭제(2026-11-06)
 const SL_K={cli:'ek_v9_cli',fac:'ek_v9_fac',prop:'ek_v9_prop',prj:'ek_v9_prj',inq:'ek_inquiries',nd:'ek_newdesigns',qt:'ek_quotes'};
 // 🛡 slLoad()가 저장소를 읽기 전에는 slSave()가 쓰지 않는다 (2026-11-02).
 //   부팅 중 load() → _dedupAllTypes() → slSave()가 slLoad()보다 먼저 돌아, 아직 빈 배열인
@@ -38343,10 +38343,11 @@ function renderSalesTab(){
   const c=document.getElementById('content');
   c.innerHTML=`
   <div style="display:flex;border-bottom:1px solid var(--bdr);background:var(--s1);margin:-14px -16px 14px;padding:0 16px;overflow-x:auto">
-    <button class="sl-subtab ${_salesSubTab==='quotes'?'on':''}" onclick="setSalesSubTab('quotes')">📋 견적서</button>
-    <button class="sl-subtab ${_salesSubTab==='clients'?'on':''}" onclick="setSalesSubTab('clients')">🏢 고객사</button>
-    <button class="sl-subtab ${_salesSubTab==='factories'?'on':''}" onclick="setSalesSubTab('factories')">🏭 공장</button>
-    <button class="sl-subtab ${_salesSubTab==='salestool'?'on':''}" onclick="setSalesSubTab('salestool')">📁 영업 자료</button>
+    <button class="sl-subtab ${_salesSubTab==='quotes'?'on':''}" data-sub="quotes" onclick="setSalesSubTab('quotes')">📋 견적서</button>
+    <button class="sl-subtab ${_salesSubTab==='quotereq'?'on':''}" data-sub="quotereq" onclick="setSalesSubTab('quotereq')" title="고객사가 J-PRO 「견적 요청」으로 보낸 건">💰 견적 요청${(function(){ try{ const n=samples.filter(s=>isJproQuoteReq(s)).length; return n?` <span style="background:#b7791f;color:#fff;border-radius:999px;padding:0 6px;font-size:10.5px;margin-left:2px">${n}</span>`:''; }catch(e){ return ''; } })()}</button>
+    <button class="sl-subtab ${_salesSubTab==='clients'?'on':''}" data-sub="clients" onclick="setSalesSubTab('clients')">🏢 고객사</button>
+    <button class="sl-subtab ${_salesSubTab==='factories'?'on':''}" data-sub="factories" onclick="setSalesSubTab('factories')">🏭 공장</button>
+    <button class="sl-subtab ${_salesSubTab==='salestool'?'on':''}" data-sub="salestool" onclick="setSalesSubTab('salestool')">📁 영업 자료</button>
   </div>
   <div id="slTabContent"></div>`;
 
@@ -38358,6 +38359,7 @@ function setSalesSubTab(tab){
   try{ localStorage.setItem('ek3_salesSubTab', tab); }catch(e){}
   // update tab buttons
   document.querySelectorAll('.sl-subtab').forEach(b=>{
+    if(b.dataset.sub){ b.classList.toggle('on', b.dataset.sub===tab); return; }   // [2026-12-02] '견적'·'견적 요청' 글자가 겹쳐서 data-sub로 구분
     const label = {quotes:'견적',clients:'고객사',factories:'공장',salestool:'영업 자료'}[tab];
     b.classList.toggle('on', label && b.textContent.includes(label));
   });
@@ -38369,6 +38371,10 @@ function renderSalesSubTab(){
   if(!c) return;
   c.innerHTML='';
   if(_salesSubTab==='quotes') vQuotes(c);
+  else if(_salesSubTab==='quotereq'){   // [2026-12-02] J-PRO 견적 요청 — 화면은 jpro-bridge.js(jproQuoteReqView)
+    if(typeof window.jproQuoteReqView==='function') window.jproQuoteReqView(c);
+    else c.innerHTML='<div class="card" style="padding:30px;text-align:center;color:var(--t3)">견적 요청을 불러오는 중입니다…</div>';
+  }
   else if(_salesSubTab==='clients') vClients(c);
   else if(_salesSubTab==='factories') vFactories(c);
   else if(_salesSubTab==='salestool') vSalesTools(c);

@@ -432,11 +432,18 @@
 (function(){
   'use strict';
   var MSG_DB = '7ca0d97e78b64790ba802b7e2c0544f5';   // 💬 J-PRO 소통기록
-  var st = { open: false, busy: false, showSent: false };
+  var st = { open: false, busy: false, showSent: false, tf: 'open', q: '' };   // tf: 영업 > 견적 요청 탭 필터
   function ok(){ return typeof samples !== 'undefined' && Array.isArray(samples) && typeof quotes !== 'undefined' && typeof isJproQuoteReq === 'function'; }
   function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
   function toast(m, c, ms){ try { showToast(m, c || 'var(--grn)', ms || 3000); } catch (_) {} }
   function reqs(){ return samples.filter(isJproQuoteReq).sort(function(a, b){ return String(b.reqDate || '').localeCompare(String(a.reqDate || '')); }); }
+  // 지난 요청까지: 샘플로 전환한 것(J-PRO(샘플·견적에서))·진행 안 함(취소)·샘플 목록에서 상태를 바꾼 것
+  function allReqs(){ return samples.filter(function(s){ return s && /J-PRO\((견적|샘플·견적에서)\)/.test(String(s.desc || '')); }).sort(function(a, b){ return String(b.reqDate || '').localeCompare(String(a.reqDate || '')) || ((+b.id || 0) - (+a.id || 0)); }); }
+  function pastLabel(s){
+    if (isJproQuoteReq(s)) return '';
+    if (/J-PRO\(샘플·견적에서\)/.test(String(s.desc || ''))) return '샘플로 전환 · ' + (s.status || '의뢰');
+    return s.status === '취소' ? '진행 안 함' : '샘플 ' + (s.status || '');
+  }
   function quoteOf(s){
     var hit = quotes.filter(function(q){ return q && !q._deleted && (q.sampleIds || []).some(function(i){ return String(i) === String(s.id); }); });
     return hit.sort(function(a, b){ return (+b.id || 0) - (+a.id || 0); })[0] || null;
@@ -568,7 +575,7 @@
       } catch (e){ console.warn('[견적 요청] 안내 메시지', e); }
     }
     toast('✓ 고객사에 견적을 회신했습니다 (' + (q.no || '견적서') + ')');
-    paint();
+    paint(); refreshTab();
   }
 
   // 3) 샘플 의뢰로 전환 · 4) 진행 안 함
@@ -578,14 +585,14 @@
     s.desc = String(s.desc || '').replace(/J-PRO\(견적\)/, 'J-PRO(샘플·견적에서)');
     persist(s);
     toast('✓ 샘플 의뢰로 전환했습니다 — 샘플 목록에서 의뢰서를 정리해 주세요');
-    paint();
+    paint(); refreshTab();
   }
   function drop(s){
     if (!confirm('「' + title(s) + '」 견적 요청을 진행하지 않음(취소)으로 닫을까요?\n고객 화면에서도 이 요청이 빠집니다.')) return;
     s.status = '취소';
     persist(s);
     toast('견적 요청을 닫았습니다', 'var(--t3)');
-    paint();
+    paint(); refreshTab();
   }
 
   function css(pri){ return 'border:1px solid ' + (pri ? '#b7791f' : 'var(--bd,#ccc)') + ';background:' + (pri ? '#b7791f' : 'transparent') + ';color:' + (pri ? '#fff' : 'inherit') + ';border-radius:8px;padding:5px 10px;font-weight:600;cursor:pointer;font-size:12px'; }
@@ -616,11 +623,14 @@
   function close(){ st.open = false; var p = document.getElementById('jproQuote'); if (p) p.remove(); }
   function row(s){
     var o = parse(s), q = quoteOf(s), sent = sentOf(s), img = firstImg(s), att = attFiles(s), n = att.length;
-    var badge = !q ? '<span style="background:#fde7c4;color:#8a5a00;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700">새 요청</span>'
+    var past = pastLabel(s);
+    var badge = past ? '<span style="background:var(--s2,#eee);color:#666;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700">' + esc(past) + '</span>' + (sent ? ' <span style="color:#1e6b3a;font-size:11px">회신 ' + esc(sent.at || '') + ' · ' + esc(sent.no || '') + '</span>' : '')
+      : !q ? '<span style="background:#fde7c4;color:#8a5a00;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700">새 요청</span>'
       : !sent ? '<span style="background:#e0ecfb;color:#1d4f91;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700">견적서 ' + esc(q.no || '') + ' · 회신 전</span>'
       : '<span style="background:#ddf3e4;color:#1e6b3a;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700">회신함 ' + esc(sent.at || '') + ' · ' + esc(sent.no || '') + '</span>';
     var facts = [o.combos.length ? '비교: ' + o.combos.join(' / ') : '', o.qty ? '예상 수량 ' + o.qty : '', o.target ? '목표 단가 ' + o.target : ''].filter(Boolean).join(' · ');
-    var acts = !q ? '<button type="button" data-act="make" style="' + css(true) + '">견적서로 만들기</button>'
+    var acts = past ? (q ? '<button type="button" data-act="openq" style="' + css(false) + '">견적서 열기 ' + esc(q.no || '') + '</button>' : '')
+      : !q ? '<button type="button" data-act="make" style="' + css(true) + '">견적서로 만들기</button>'
       : '<button type="button" data-act="openq" style="' + css(false) + '">견적서 열기</button><button type="button" data-act="send" style="' + css(!sent) + '">' + (sent ? '다시 회신' : '고객에게 회신') + '</button>';
     return '<div data-id="' + esc(s.id) + '" style="border-top:1px solid var(--bd,#eee);padding:10px 0;display:flex;gap:10px">'
       + (img ? '<img src="' + esc(img) + '" data-zoom="0" alt="" style="cursor:zoom-in;width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--bd,#ddd);background:#fff;flex:0 0 auto">' : '<div style="width:56px;height:56px;border-radius:8px;background:var(--s2,#f3f3f3);flex:0 0 auto"></div>')
@@ -631,8 +641,8 @@
       + (o.memo.length ? '<div style="font-size:12px;color:#555;white-space:pre-wrap;max-height:4.2em;overflow:hidden" title="' + esc(o.memo.join('\n')) + '">' + esc(o.memo.join('\n')) + '</div>' : '')
       + attHtml(s)
       + '<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;margin-top:2px">'
-      + '<button type="button" data-act="drop" style="' + css(false) + ';margin-right:auto;color:#999">진행 안 함</button>'
-      + acts + '<button type="button" data-act="sample" style="' + css(false) + '">샘플 의뢰로 전환</button></div>'
+      + (past ? acts : '<button type="button" data-act="drop" style="' + css(false) + ';margin-right:auto;color:#999">진행 안 함</button>'
+      + acts + '<button type="button" data-act="sample" style="' + css(false) + '">샘플 의뢰로 전환</button>') + '</div>'
       + '</div></div>';
   }
   function open(){
@@ -646,7 +656,7 @@
       p.addEventListener('click', onClick);
     }
     var list = reqs(), act = list.filter(function(s){ return !sentOf(s); }), done = list.filter(function(s){ return !!sentOf(s); });
-    p.innerHTML = '<div style="display:flex;align-items:center;gap:8px"><b style="font-size:15px">💰 J-PRO 견적 요청</b><span style="margin-left:auto"></span><button type="button" data-act="close" style="' + css(false) + '">닫기</button></div>'
+    p.innerHTML = '<div style="display:flex;align-items:center;gap:8px"><b style="font-size:15px">💰 J-PRO 견적 요청</b><span style="margin-left:auto"></span><button type="button" data-act="tab" style="' + css(false) + '">영업 탭에서 전체 보기</button><button type="button" data-act="close" style="' + css(false) + '">닫기</button></div>'
       + '<div style="margin-top:6px;color:#777;font-size:12px">고객이 J-PRO 「견적 요청」으로 보낸 건입니다. 샘플 목록에는 나오지 않습니다.</div>'
       + (act.map(row).join('') || '<div style="padding:12px 0;color:#888">처리할 새 요청이 없습니다.</div>')
       + (done.length ? '<div style="border-top:1px solid var(--bd,#eee);padding-top:8px;margin-top:4px"><button type="button" data-act="toggle" style="' + css(false) + '">' + (st.showSent ? '▾' : '▸') + ' 고객에게 회신한 요청 ' + done.length + '건</button></div>' + (st.showSent ? done.map(row).join('') : '') : '');
@@ -658,6 +668,8 @@
     var b = e.target.closest('button'); if (!b) return;
     var act = b.getAttribute('data-act');
     if (act === 'close'){ close(); return; }
+    if (act === 'tab'){ close(); try { switchTab('sales'); } catch (_) {} try { setSalesSubTab('quotereq'); } catch (_) {} return; }
+    if (act === 'tf'){ st.tf = b.getAttribute('data-v'); refreshTab(); return; }
     if (act === 'toggle'){ st.showSent = !st.showSent; open(); return; }
     var r = b.closest('[data-id]'); if (!r) return;
     var s = samples.find(function(x){ return String(x.id) === r.getAttribute('data-id'); }); if (!s) return;
@@ -665,10 +677,38 @@
     if (act === 'dlall'){ var all = attFiles(s); (async function(){ for (var i = 0; i < all.length; i++){ await download(all[i]); await new Promise(function(r){ setTimeout(r, 400); }); } })(); toast('⬇ 첨부 ' + all.length + '개를 받습니다', 'var(--blu)', 2500); return; }
     if (act === 'make') return makeQuote(s);
     if (act === 'openq'){ var q = quoteOf(s); if (q){ close(); openQuoteModal(q.id); } return; }
+    if (pastLabel(s) && act !== 'dl' && act !== 'dlall') return;
     if (act === 'send'){ if (st.busy) return; st.busy = true; Promise.resolve(sendBack(s)).finally(function(){ st.busy = false; }); return; }
     if (act === 'sample') return toSample(s);
     if (act === 'drop') return drop(s);
   }
+  // [2026-12-02] 영업 > 「💰 견적 요청」 탭 — 고객사가 넣은 견적 요청을 모두(지난 것 포함) 모아 봄
+  function tabList(){
+    var all = allReqs(), q = st.q.trim().toLowerCase();
+    var groups = {
+      open: all.filter(function(s){ return isJproQuoteReq(s) && !sentOf(s); }),
+      sent: all.filter(function(s){ return isJproQuoteReq(s) && !!sentOf(s); }),
+      past: all.filter(function(s){ return !isJproQuoteReq(s); }),
+      all: all
+    };
+    var list = (groups[st.tf] || groups.open).filter(function(s){ return !q || (title(s) + ' ' + clientName(s) + ' ' + s.manager + ' ' + code(s)).toLowerCase().indexOf(q) >= 0; });
+    return { groups: groups, list: list };
+  }
+  function renderTab(c){
+    var d = tabList(), g = d.groups;
+    var chip = function(v, label, n){ var on = st.tf === v; return '<button type="button" data-act="tf" data-v="' + v + '" style="border:1px solid ' + (on ? '#b7791f' : 'var(--bdr,#ddd)') + ';background:' + (on ? '#b7791f' : 'transparent') + ';color:' + (on ? '#fff' : 'inherit') + ';border-radius:999px;padding:4px 12px;font-size:12px;font-weight:600;cursor:pointer">' + label + ' ' + n + '</button>'; };
+    c.innerHTML = '<div class="card" id="jproQrView" style="padding:14px 16px">'
+      + '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><b style="font-size:15px">💰 J-PRO 견적 요청</b><span style="font-size:12px;color:var(--t3)">고객사가 J-PRO 「견적 요청」으로 보낸 건 · 샘플 목록에는 나오지 않습니다</span>'
+      + '<input id="jproQrSearch" class="fi" placeholder="고객사·제품명 검색" value="' + esc(st.q) + '" style="margin-left:auto;width:200px;padding:5px 8px;font-size:12px"></div>'
+      + '<div style="display:flex;gap:6px;flex-wrap:wrap;margin:10px 0 2px">' + chip('open', '처리할 요청', g.open.length) + chip('sent', '회신함', g.sent.length) + chip('past', '지난 요청', g.past.length) + chip('all', '전체', g.all.length) + '</div>'
+      + '<div id="jproQrRows">' + (d.list.map(row).join('') || '<div style="padding:24px 0;text-align:center;color:var(--t3)">' + (st.q ? '검색 결과가 없습니다.' : '해당하는 견적 요청이 없습니다.') + '</div>') + '</div></div>';
+    var v = document.getElementById('jproQrView');
+    v.addEventListener('click', onClick);
+    var inp = document.getElementById('jproQrSearch');
+    inp.addEventListener('input', function(){ st.q = inp.value; var r = document.getElementById('jproQrRows'); if (r) r.innerHTML = tabList().list.map(row).join('') || '<div style="padding:24px 0;text-align:center;color:var(--t3)">검색 결과가 없습니다.</div>'; });
+  }
+  function refreshTab(){ var v = document.getElementById('jproQrView'); if (v && v.parentNode && !document.querySelector('#jproQrView input:focus')) renderTab(v.parentNode); }
+  window.jproQuoteReqView = function(c){ if (!ok()){ c.innerHTML = '<div class="card" style="padding:30px;text-align:center;color:var(--t3)">견적 요청을 불러오는 중입니다…</div>'; setTimeout(function(){ if (ok() && document.body.contains(c)) renderTab(c); }, 1500); return; } renderTab(c); };
   // 샘플이 들어오거나 견적서가 저장되면 숫자가 바뀌므로 자주(가볍게) 다시 그림
   setTimeout(paint, 13000);
   setInterval(function(){ if (!document.hidden && !st.open) paint(); else { var b = document.getElementById('jproQuoteBtn'); if (b) place(b); } }, 5000);
