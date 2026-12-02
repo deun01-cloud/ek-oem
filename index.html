@@ -41630,6 +41630,8 @@ function openQuoteModal(idOrNull){
     m.innerHTML = '<div class="modal" style="max-width:780px;max-height:90vh;overflow-y:auto"></div>';
     document.body.appendChild(m);
   }
+  m.querySelector('.modal').style.maxWidth = 'min(1120px, 96vw)';   // [2026-12-02] 품목 칸이 좁아 내용이 잘림 → 견적서 창을 넓힘
+  m.querySelector('.modal').style.width = 'min(1120px, 96vw)';
   m.querySelector('.modal').innerHTML = html;
   openM('mQuote');
   _renderQtFilePrev();
@@ -41710,7 +41712,7 @@ function _renderQtTotalsBox(){
 // 품목 행 렌더 (모달 안) — 2줄 구조: PDF용 / 내부 원가용
 function _renderQtRows(){
   return `
-    <div style="display:grid;grid-template-columns:30px 40px minmax(0,1.4fr) minmax(0,0.9fr) minmax(0,0.9fr) minmax(0,0.8fr) minmax(60px,0.7fr) minmax(68px,0.8fr) minmax(0,1fr) minmax(max-content,1.2fr) 30px;gap:4px;align-items:center;font-size:10.5px;color:var(--t3);font-weight:600;padding:4px 4px;background:var(--s1);border-radius:4px;margin-bottom:4px">
+    <div style="display:grid;grid-template-columns:28px 44px minmax(140px,2.2fr) minmax(90px,1.1fr) minmax(80px,1fr) minmax(80px,1fr) minmax(58px,.6fr) minmax(58px,.6fr) minmax(88px,.9fr) minmax(max-content,1fr) 28px;gap:4px;align-items:center;font-size:10.5px;color:var(--t3);font-weight:600;padding:4px 4px;background:var(--s1);border-radius:4px;margin-bottom:4px">
       <div style="text-align:center">NO</div><div style="text-align:center">사진</div><div>품명</div><div>소재</div><div>도금</div><div>규격</div><div>중량</div><div>수량</div><div style="text-align:right">개당단가${_qtCur==='USD'?' (USD)':''}</div><div style="text-align:right">합계</div><div></div>
     </div>
     ${_qtRowsBuf.map((r,i)=>{
@@ -41722,16 +41724,16 @@ function _renderQtRows(){
       return `
       <div style="border:1px solid var(--bdr);border-radius:5px;padding:5px;margin-bottom:5px;background:var(--s1)" ondragover="_qtImgDragOver(event,this)" ondragleave="_qtImgDragLeave(event,this)" ondrop="_qtImgDrop(event,${i},this)" onpaste="_qtImgPaste(event,${i})">
         <!-- 1행: PDF에 표시되는 정보 -->
-        <div style="display:grid;grid-template-columns:30px 40px minmax(0,1.4fr) minmax(0,0.9fr) minmax(0,0.9fr) minmax(0,0.8fr) minmax(60px,0.7fr) minmax(68px,0.8fr) minmax(0,1fr) minmax(max-content,1.2fr) 30px;gap:4px;align-items:center;margin-bottom:4px">
+        <div style="display:grid;grid-template-columns:28px 44px minmax(140px,2.2fr) minmax(90px,1.1fr) minmax(80px,1fr) minmax(80px,1fr) minmax(58px,.6fr) minmax(58px,.6fr) minmax(88px,.9fr) minmax(max-content,1fr) 28px;gap:4px;align-items:center;margin-bottom:4px">
           <div style="text-align:center">
             <div style="font-size:11px;color:var(--t3);font-weight:600">${i+1}</div>
             ${r.itemCode?`<div style="font-size:8.5px;color:var(--gold-lt);font-family:monospace;line-height:1.1;margin-top:1px" title="기존 품번 매칭됨: ${r.itemCode}">📌</div>`:''}
           </div>
           <div id="qtImg_${i}">${_qtImgCellHtml(r,i)}</div>
-          <input class="fi" value="${(r.name||'').replace(/"/g,'&quot;')}" oninput="_qtRowsBuf[${i}].name=this.value" placeholder="품명" style="font-size:11.5px;padding:4px 6px">
-          <input class="fi" value="${(r.mat||'').replace(/"/g,'&quot;')}" oninput="_qtRowsBuf[${i}].mat=this.value;_updateQtRowCalc(${i})" placeholder="실버925" style="font-size:11.5px;padding:4px 6px">
-          <input class="fi" value="${(r.plating||'').replace(/"/g,'&quot;')}" oninput="_qtRowsBuf[${i}].plating=this.value" placeholder="무도금" style="font-size:11.5px;padding:4px 6px">
-          <input class="fi" value="${(r.spec||'').replace(/"/g,'&quot;')}" oninput="_qtRowsBuf[${i}].spec=this.value" placeholder="목걸이" style="font-size:11.5px;padding:4px 6px">
+          <input class="fi" value="${(r.name||'').replace(/"/g,'&quot;')}" oninput="_qtRowsBuf[${i}].name=this.value;this.title=this.value" title="${(r.name||'').replace(/"/g,'&quot;')}" placeholder="품명" style="font-size:12px;padding:4px 6px">
+          <input class="fi" value="${(r.mat||'').replace(/"/g,'&quot;')}" oninput="_qtRowsBuf[${i}].mat=this.value;this.title=this.value;_updateQtRowCalc(${i})" title="${(r.mat||'').replace(/"/g,'&quot;')}" placeholder="실버925" style="font-size:12px;padding:4px 6px">
+          <input class="fi" value="${(r.plating||'').replace(/"/g,'&quot;')}" oninput="_qtRowsBuf[${i}].plating=this.value;this.title=this.value" title="${(r.plating||'').replace(/"/g,'&quot;')}" placeholder="무도금" style="font-size:12px;padding:4px 6px">
+          <input class="fi" value="${(r.spec||'').replace(/"/g,'&quot;')}" oninput="_qtRowsBuf[${i}].spec=this.value;this.title=this.value" title="${(r.spec||'').replace(/"/g,'&quot;')}" placeholder="목걸이" style="font-size:12px;padding:4px 6px">
           <input class="fi" value="${(r.weight||'').replace(/"/g,'&quot;')}" oninput="_qtRowsBuf[${i}].weight=this.value;_updateQtRowCalc(${i})" placeholder="예: 0.5g" style="font-size:11.5px;padding:4px 6px" title="중량을 입력하세요. 'g' 빼고 숫자만(0.5) 또는 '0.5g' 둘 다 가능. 비우면 원자재 시세 부분이 계산되지 않습니다.">
           <input class="fi" type="number" value="${r.qty||1}" oninput="_qtRowsBuf[${i}].qty=+this.value;_updateQtRowAmt(${i});_updateQtTotals()" style="font-size:11.5px;padding:4px 2px 4px 4px;text-align:right">
           <input class="fi" type="number" ${_qtCur==='USD'?'step="any"':''} id="qtUnitPrice_${i}" value="${r.unitPrice||0}" oninput="_qtRowsBuf[${i}].unitPrice=+this.value;_onQtUnitPriceChange(${i})" placeholder="${_qtCur==='USD'?'USD':'개당단가'}" style="font-size:11.5px;padding:4px 6px;text-align:right;font-weight:600;color:${_qtCur==='USD'?'var(--blu)':'var(--gold-lt)'}">
