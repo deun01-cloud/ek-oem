@@ -36909,6 +36909,7 @@ async function saveOrd(forceOverwrite){
     if(!gv('o_id') && _tq && _tq.quoteId!=null && (Date.now()-(+_tq.at||0))<7200000 && String(_tq.vendor||'').trim()===String(obj.vendor||gv('o_vendor')||'').trim()){
       obj.quoteId = _tq.quoteId; obj.quoteNo = _tq.quoteNo || '';
       window._transferFromQuote = null;
+      setTimeout(function(){ try{ qtAutoWinScan(); }catch(_){} }, 6000);   // 🏆 견적 → 발주 전환 저장 → 견적 자동 수주 (2026-12-02)
     }
   }catch(_){}
   // 진행 상태 + 출고완료일 (5단계: 의뢰/제작중/수정중/확정/취소보류)
@@ -40766,6 +40767,13 @@ function genQuoteProductCode(row, vendor){
   for(const k of Object.keys(specMap)){
     if(spec.includes(k)){ typeName = specMap[k]; break; }
   }
+  // [2026-12-02] 카테고리 칸이 비면 연결 샘플 유형(row._type) → 품명 글자로 찾음 (예전엔 'X'로 찍혀 AXXX… 품번이 생김)
+  if(!typeName && row._type){ const t=String(row._type).toUpperCase(); for(const k of Object.keys(specMap)){ if(t.includes(k)){ typeName=specMap[k]; break; } } }
+  if(!typeName){
+    const nm = String(row.name||'').toUpperCase();
+    const byName = [['귀걸이','EARRING'],['귀거리','EARRING'],['이어링','EARRING'],['EARRING','EARRING'],['피어싱','EARRING'],['목걸이','NECKLACE'],['NECKLACE','NECKLACE'],['펜던트','NECKLACE'],['팔찌','BRACELET'],['발찌','BRACELET'],['BRACELET','BRACELET'],['ANKLET','BRACELET'],['브로치','BROOCH'],['BROOCH','BROOCH'],['반지','RING'],['RING','RING']];
+    for(const [k,v] of byName){ if(nm.includes(k)){ typeName=v; break; } }
+  }
   // 새 패턴으로 생성 (vendor, 카테고리, 소재, 도금 모두 사용)
   const code = _buildItemCode({
     vendor: vendor || '',
@@ -40795,7 +40803,7 @@ function upsertProductFromQuoteRow(row, opts){
     costPrice:  +row.cnPrice||0,
     matRate:    +row.matRate||0,
     prodCost:   calcProdCost(row),
-    price:      +row.unitPrice||0,
+    price:      opts.zeroPrice ? 0 : (+row.unitPrice||0),   // 🌏 해외(USD) 견적 수주: 원화 출고단가 칸에 달러 숫자를 넣지 않음
     lastModified: todayStr,
   };
 
@@ -40848,7 +40856,7 @@ function upsertProductFromQuoteRow(row, opts){
     stock: 0,
     metal: '',
     platingSpec: '',
-    memo: opts.memo || `견적서 자동 생성`,
+    memo: opts.memo || (opts.zeroPrice ? `견적서 수주 자동 생성 · 견적 단가 $${row.unitPrice||0} (해외)` : `견적서 수주 자동 생성`),
     createdDate: todayStr,
     lastModified: todayStr,
   };
@@ -40876,19 +40884,35 @@ function upsertProductFromQuoteRow(row, opts){
 
 // 견적서 저장 시 모든 행에 대해 제품DB 반영
 // 같은 견적 안에서 동일 품명이 여러 행이면 한 번만 처리 (중복 매칭 방지)
-function applyQuoteRowsToProductDB(rows, vendor, baseRows){
+// [2026-12-02 DW] 품번은 '수주' 때 만든다 — opts.matchOnly: 이미 있는 제품만 찾아 itemCode를 적고 새 품번·단가 반영은 안 함(작성중·발송 견적)
+//   opts.noPriceUpdate: 수주라도 옛 견적(자동 수주 소급)은 제품 출고단가를 그 시절 값으로 되돌리지 않음
+function applyQuoteRowsToProductDB(rows, vendor, baseRows, opts){
+  opts = opts || {};
   const _rk = r => [_normProdName(r.name), _normPlating(r.plating), +r.cnPrice||0, +r.matRate||0, +r.unitPrice||0, String(r.weight||''), String(r.mat||'')].join('|');
   const _baseSet = Array.isArray(baseRows) ? new Set(baseRows.map(_rk)) : null;
   let createdCount = 0;
   let updatedCount = 0;
+  let matchedCount = 0;
   const seen = new Set(); // 같은 견적 내 중복 처리 방지
+  if(opts.matchOnly){
+    rows.forEach(r=>{
+      if(!String(r.name||'').trim()) return;
+      const m = findProductMatchForQuoteRow(r);
+      // 다른 고객사 제품(품번 앞 이니셜이 다름)을 이름만 같다고 붙이지 않음
+      let ini = ''; try{ const cl = typeof findClientByVendor==='function' ? findClientByVendor(vendor||'') : null; ini = cl && cl.initials ? String(cl.initials).toUpperCase().replace(/[^A-Z0-9]/g,'').slice(0,2) : ''; }catch(_){}
+      if(m && m.code && (!ini || String(m.code).toUpperCase().startsWith(ini) || m.code===r.itemCode)){ if(r.itemCode!==m.code){ r.itemCode = m.code; } matchedCount++; }
+    });
+    return { createdCount:0, updatedCount:0, matchedCount };
+  }
+  const _codeOf = {};
   rows.forEach(r=>{
     if(!String(r.name||'').trim()) return; // 빈 행 스킵
     // 매칭 키: 품명+도금 (같은 견적 안에서 같은 품목은 한 번만)
     const key = _normProdName(r.name) + '|' + _normPlating(r.plating);
-    if(seen.has(key)) return;
+    if(seen.has(key)){ if(_codeOf[key] && !r.itemCode) r.itemCode = _codeOf[key]; return; }
     seen.add(key);
-    const result = upsertProductFromQuoteRow(r, { vendor, noUpdate: !!(_baseSet && _baseSet.has(_rk(r))) });
+    const result = upsertProductFromQuoteRow(r, { vendor, noUpdate: !!opts.noPriceUpdate || !!(_baseSet && _baseSet.has(_rk(r))), zeroPrice: !!opts.zeroPrice });
+    if(result && result.itemCode) _codeOf[key] = result.itemCode;
     if(result){
       r.itemCode = result.itemCode;
       if(result.isNew) createdCount++;
@@ -40899,6 +40923,156 @@ function applyQuoteRowsToProductDB(rows, vendor, baseRows){
   save();
   return { createdCount, updatedCount };
 }
+
+// ════════════════════════════════════════════════════════════════
+// 🏆 견적 수주 (2026-12-02 DW)
+//  · 품번은 견적서 저장 때가 아니라 '수주' 때 만든다 (작성중·발송 견적은 이미 있는 제품만 찾아 적음)
+//  · 수주는 자동: ① 견적과 연결된 발주가 생김(플랫폼 '발주로 전환' · J-PRO 「이 단가로 발주」 · 견적 품번이 든 발주)
+//                  ② 견적에 연결된 샘플을 고객이 J-PRO에서 「샘플 확정」(=샘플 승인)
+//  · 수주하면 빈 소재·도금·카테고리를 연결 발주·샘플에서 채워 품번을 만들고, 연결 발주의 빈 품번 칸도 채움
+// ════════════════════════════════════════════════════════════════
+function _qtRowKey(name){ return _normProdName(String(name||'').replace(/\s*\[[^\]]*\]\s*$/,'')); }
+function _qtLinkedOrders(q){
+  return (orders||[]).filter(o=>o && String(o.status||'').indexOf('취소')<0 && _ordMatchesQuote(o,q));
+}
+function _qtLinkedSamples(q){
+  const ids = new Set([...(q.sampleIds||[]), ...(q.rows||[]).map(r=>r && r._fromSampleId).filter(Boolean)].map(String));
+  return (samples||[]).filter(s=>{
+    if(!s) return false;
+    if(ids.has(String(s.id))) return true;
+    const m = String(s.desc||'').match(/^EK견적::(.*)$/m);
+    if(m && q.no){ try{ return JSON.parse(m[1]).no===q.no; }catch(_){} }
+    return false;
+  });
+}
+function _qtApplyWon(q, o){
+  o = o || {};
+  if(!q || !Array.isArray(q.rows) || !q.rows.length) return {createdCount:0, updatedCount:0};
+  const usd = _qtIsUsd(q);
+  const ords = _qtLinkedOrders(q), smps = _qtLinkedSamples(q);
+  const ordRows = [].concat(...ords.map(x=>x.rows||[]));
+  // 품번 만들 때 쓸 사본 — 견적서 행의 빈 칸만 발주·샘플 값으로 채움 (견적서 내용은 그대로, 품번만 돌려받음)
+  const work = q.rows.map(r=>{
+    const c = Object.assign({}, r);
+    const k = _qtRowKey(r.name);
+    const orow = ordRows.find(x=>x && _qtRowKey(x.name)===k);
+    const smp = (r._fromSampleId && smps.find(s=>String(s.id)===String(r._fromSampleId))) || smps.find(s=>_qtRowKey(s.name)===k) || (smps.length===1 && q.rows.length===1 ? smps[0] : null);
+    if(!c.itemCode && smp && smp.itemNo && productDB.some(p=>p.code===smp.itemNo)) c.itemCode = smp.itemNo;   // 샘플에서 이미 등록된 품번 우선
+    if(!String(c.mat||'').trim()) c.mat = (orow && orow.mat) || (smp && smp.mat) || '';
+    if(!String(c.plating||'').trim()) c.plating = (orow && orow.plating) || (smp && smp.plating) || '';
+    c._type = (smp && smp.type) || '';
+    return c;
+  });
+  const res = applyQuoteRowsToProductDB(work, q.vendor||'', o.baseRows||null, { noPriceUpdate: usd || !!o.noPriceUpdate, zeroPrice: usd });
+  work.forEach((c,i)=>{ if(c.itemCode) q.rows[i].itemCode = c.itemCode; });
+  // 연결 발주의 빈 품번 칸 채우기 (J-PRO 「이 단가로 발주」는 품번 없이 들어옴)
+  ords.forEach(od=>{
+    let ch = false;
+    (od.rows||[]).forEach(r=>{
+      if(!r || String(r.itemCode||'').trim()) return;
+      const qr = q.rows.find(x=>x.itemCode && _qtRowKey(x.name)===_qtRowKey(r.name) && (!r.plating || !x.plating || _normPlating(x.plating)===_normPlating(r.plating)))
+              || q.rows.find(x=>x.itemCode && _qtRowKey(x.name)===_qtRowKey(r.name));
+      if(qr){ r.itemCode = qr.itemCode; ch = true; }
+    });
+    if(ch){
+      try{ if(typeof realtimePublish==='function') realtimePublish('order', od); }catch(_){}
+      try{ if(od._notionId && typeof debouncedSync==='function') debouncedSync('order', od, true); }catch(_){}
+    }
+  });
+  return res;
+}
+// 견적을 수주로 — why: 화면·내부 메모에 남길 이유 ("발주 AX1201", "샘플 확정 S-1A2B3C")
+function qtMarkWon(q, why, opts){
+  opts = opts || {};
+  if(!q || q.status==='수주' || q.status==='미수주') return false;
+  const today = toLocalDateStr(new Date());
+  q.status = '수주'; q.wonAt = today; q.wonBy = String(why||'');
+  q.intMemo = String(q.intMemo||'') + (q.intMemo ? '\n' : '') + `[자동 수주 ${today}] ${why||''}`;
+  let r = {createdCount:0, updatedCount:0};
+  try{ r = _qtApplyWon(q, { noPriceUpdate: !!opts.noPriceUpdate }); }catch(e){ console.warn('[견적 수주] 품번 생성', e); }
+  try{ slSave(); }catch(_){}
+  try{ save(); }catch(_){}
+  try{ if(typeof realtimePublish==='function') realtimePublish('quote', q); }catch(_){}
+  try{ if(notionCfg.workerUrl && notionCfg.quoteDb) syncQuoteToNotion(q, true).catch(e=>console.warn('[견적 수주] 노션', e)); }catch(_){}
+  console.log('[견적 수주]', q.no, why, r);
+  return r;
+}
+// 수주 근거 찾기 — 없으면 null. 자동 판정은 이 기능을 켠 뒤(12/1~) 발행한 견적만 (옛 견적은 손대지 않음 — 필요하면 직접 '수주')
+var QT_AUTO_WIN_DAYS = 120, QT_AUTO_WIN_FROM = '2026-12-01';
+function _qtWinReason(q, approvedCodes){
+  if(!q || q.status==='수주' || q.status==='미수주') return null;
+  const iss = String(q.issuedAt||'').slice(0,10);
+  if(!iss) return null;
+  const lim = new Date(); lim.setDate(lim.getDate()-QT_AUTO_WIN_DAYS);
+  if(iss < toLocalDateStr(lim) || iss < QT_AUTO_WIN_FROM) return null;
+  // ① 연결 발주 (견적번호·quoteId·'견적서 QT… 기반' 메모)
+  const lo = _qtLinkedOrders(q)[0];
+  if(lo) return '발주 ' + (lo.no||'');
+  // ② 같은 고객사 발주 한 건에 견적 품번이 절반 이상 들어감 (견적일 ~ 유효기한+30일 사이 발주만)
+  const codes = new Set((q.rows||[]).map(r=>String(r.itemCode||'').trim().toUpperCase()).filter(Boolean));
+  if(codes.size){
+    const vk = _vendorGrpKey(q.vendor);
+    let until = String(q.validUntil||'').slice(0,10);
+    const u = new Date((until||iss)+'T12:00:00'); u.setDate(u.getDate()+30); until = toLocalDateStr(u);
+    const hit = (orders||[]).find(o=>o && String(o.status||'').indexOf('취소')<0 && _vendorGrpKey(o.vendor)===vk
+      && String(o.date||'')>=iss && String(o.date||'')<=until
+      && (function(){ const oc = new Set((o.rows||[]).map(r=>String(r.itemCode||'').trim().toUpperCase())); let n=0; codes.forEach(c=>{ if(oc.has(c)) n++; }); return n*2 >= codes.size; })());
+    if(hit) return '발주 ' + (hit.no||'') + ' (견적 품번)';
+  }
+  // ③ 연결 샘플을 고객이 J-PRO에서 「샘플 확정」
+  if(approvedCodes && approvedCodes.size){
+    const s = _qtLinkedSamples(q).find(x=>x._notionId && approvedCodes.has(String(x._notionId).replace(/-/g,'').slice(-6).toUpperCase()));
+    if(s) return '샘플 확정 S-' + String(s._notionId).replace(/-/g,'').slice(-6).toUpperCase() + ' (고객 J-PRO)';
+  }
+  return null;
+}
+// 고객이 J-PRO에서 「샘플 확정」을 보낸 샘플 번호(S-뒤 6자리) — 소통기록에서 최근 120일
+async function _qtApprovedSampleCodes(){
+  const set = new Set();
+  if(!(notionCfg && notionCfg.workerUrl) || typeof notionCall!=='function') return set;
+  const since = new Date(Date.now() - QT_AUTO_WIN_DAYS*864e5).toISOString();
+  try{
+    const r = await notionCall('POST', '/databases/7ca0d97e78b64790ba802b7e2c0544f5/query', { page_size: 100,
+      filter: { and: [ { property:'작성', select:{ equals:'고객' } }, { property:'내용', title:{ contains:'샘플 확정' } }, { timestamp:'created_time', created_time:{ on_or_after: since } } ] } }, { bypassCircuit: true });
+    ((r && r.results) || []).forEach(p=>{
+      const v = p.properties && p.properties['대상번호'];
+      const t = ((v && (v.rich_text||v.title)) || []).map(x=>x.plain_text||'').join('');
+      const c = String(t).split('-').pop().replace(/[^0-9a-z]/gi,'').toUpperCase();
+      if(c.length>=6) set.add(c.slice(-6));
+    });
+  }catch(e){ console.warn('[견적 수주] 샘플 확정 조회', e && e.message); }
+  return set;
+}
+// 자동 수주 점검 — dryRun이면 바꾸지 않고 목록만 돌려줌. 여러 기기가 동시에 돌 수 있어 잠깐 기다렸다 다시 확인
+var _qtAutoWinBusy = false;
+async function qtAutoWinScan(dryRun){
+  if(_qtAutoWinBusy) return [];
+  if(typeof quotes==='undefined' || !Array.isArray(quotes) || !Array.isArray(orders) || !Array.isArray(samples)) return [];
+  _qtAutoWinBusy = true;
+  try{
+    const appr = await _qtApprovedSampleCodes();
+    const found = [];
+    quotes.forEach(q=>{ const why = _qtWinReason(q, appr); if(why) found.push({ q, why }); });
+    if(dryRun) return found.map(x=>({ no:x.q.no, vendor:x.q.vendor, status:x.q.status, why:x.why }));
+    if(!found.length) return [];
+    await new Promise(r=>setTimeout(r, 2000 + Math.floor(Math.random()*8000)));   // 다른 기기가 먼저 처리했으면 실시간으로 '수주'가 들어와 있음
+    const done = [];
+    found.forEach(x=>{
+      const q = quotes.find(y=>String(y.id)===String(x.q.id)) || x.q;
+      if(q.status==='수주' || q.status==='미수주') return;
+      const ageDays = (Date.now() - new Date(String(q.issuedAt||'').slice(0,10)+'T12:00:00').getTime())/864e5;
+      qtMarkWon(q, x.why, { noPriceUpdate: ageDays > 60 });
+      done.push(q.no + ' · ' + x.why);
+    });
+    if(done.length){
+      try{ showToast('🏆 견적 자동 수주 ' + done.length + '건 — ' + done.slice(0,2).join(' / ') + (done.length>2?' 외':''), 'var(--grn)', 6000); }catch(_){}
+      try{ if(typeof currentTab!=='undefined' && currentTab==='sales' && typeof renderSalesSubTab==='function') renderSalesSubTab(); }catch(_){}
+    }
+    return done;
+  } finally { _qtAutoWinBusy = false; }
+}
+setTimeout(function(){ qtAutoWinScan().catch(e=>console.warn('[견적 수주]', e)); }, 30000);
+setInterval(function(){ if(!document.hidden) qtAutoWinScan().catch(e=>console.warn('[견적 수주]', e)); }, 120000);
 
 // 견적번호 자동생성: QT-YYMMDD-NNN (오늘 날짜 + 일련번호)
 function genQuoteNo(dateStr){
@@ -42874,16 +43048,19 @@ async function saveQuote(forceOverwrite){
   // 제품DB 자동 매칭/생성: 모든 행에 대해 매칭이 있으면 단가 갱신, 없으면 신규 품번 생성
   // (매칭된 품번이 target.rows[i].itemCode에 기록됨)
   let pdbResult = {createdCount:0, updatedCount:0};
-  // 🌏 해외(USD) 견적은 제품DB 출고단가(원화)를 달러 숫자로 덮지 않도록 제품DB 반영을 건너뜀
-  if(target && target.rows && target.rows.length && !_qtIsUsd(target)){
-    // 제품DB 단가 반영은 신규 견적이거나 이번 저장에서 품목 행(단가·원가·시세·중량)이 바뀐 행만 —
-    // 예전엔 옛 견적의 상태만 바꿔 저장해도 그 시절 단가로 제품DB 출고단가·원가가 되돌아갔다.
-    const _qbRows = (!isNew && _ekBaseGet('quote', id)) ? (_ekBaseGet('quote', id).rows||[]) : null;
-    pdbResult = applyQuoteRowsToProductDB(target.rows, target.vendor || '', _qbRows);
-    // 견적서 자체에도 갱신된 itemCode 반영 후 저장
-    if(pdbResult.createdCount || pdbResult.updatedCount){
-      slSave();
+  // [2026-12-02 DW] 품번은 '수주' 때 만든다 — 작성중·발송 견적은 이미 있는 제품만 찾아 품번 칸에 적고(새 품번·단가 반영 없음),
+  //   수주면 그때 빈 칸을 연결 발주·샘플로 채워 품번 생성 + 제품DB 단가 반영 (해외 USD는 품번만, 원화 출고단가는 안 건드림 — _qtApplyWon)
+  if(target && target.rows && target.rows.length){
+    const _qbObj = (!isNew && _ekBaseGet('quote', id)) || null;
+    if(target.status==='수주'){
+      const _wasWon = !!(_qbObj && _qbObj.status==='수주');
+      if(!target.wonAt) target.wonAt = toLocalDateStr(new Date());
+      // 이미 수주였던 견적을 고쳐 저장하면 바뀐 행만 단가 반영 (예전처럼 옛 단가로 되돌리지 않게)
+      pdbResult = _qtApplyWon(target, { baseRows: _wasWon ? (_qbObj.rows||[]) : null });
+    } else {
+      pdbResult = applyQuoteRowsToProductDB(target.rows, target.vendor || '', null, { matchOnly:true });
     }
+    slSave();
   }
 
   // 🌐 서버 즉시 발행 (SSOT) — 노션을 기다리지 않고 바로 반영해 다른 기기에서 즉시 보이게 함
@@ -42909,7 +43086,7 @@ async function saveQuote(forceOverwrite){
   const baseMsg = isNew?'✓ 견적서 등록됨':'✓ 견적서 수정됨';
   const pdbMsg = (pdbResult.createdCount||pdbResult.updatedCount)
     ? ` · 제품DB ${pdbResult.createdCount?`신규 ${pdbResult.createdCount}건`:''}${pdbResult.createdCount&&pdbResult.updatedCount?', ':''}${pdbResult.updatedCount?`갱신 ${pdbResult.updatedCount}건`:''}`
-    : '';
+    : (target && target.status!=='수주' ? ' · 새 품번은 수주 때 생성' : '');
   showToast(baseMsg + pdbMsg, 'var(--grn)', 3000);
   renderSalesSubTab();
 }

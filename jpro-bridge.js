@@ -554,7 +554,9 @@
     var q = quoteOf(s); if (!q) return;
     var cur = (q.cur === 'USD' || (q.intl && q.intl.cur === 'USD')) ? 'USD' : 'KRW';
     var lines = (q.rows || []).filter(function(r){ return r && String(r.name || '').trim() && +r.unitPrice > 0; })
-      .map(function(r){ return [String(r.name).slice(0, 80), [r.mat, r.plating].filter(Boolean).join(' ').slice(0, 60), +r.unitPrice]; });
+      // [2026-12-02] 4~6번째: 소재·도금·품번(이미 있는 제품만) — 고객 「이 단가로 발주」가 이 값으로 발주 행을 만듦
+      .map(function(r){ var code = String(r.itemCode || '').trim(); if (code && !(typeof productDB !== 'undefined' && productDB.some(function(p){ return p && p.code === code; }))) code = '';
+        return [String(r.name).slice(0, 80), [r.mat, r.plating].filter(Boolean).join(' ').slice(0, 60), +r.unitPrice, String(r.mat || '').slice(0, 40), String(r.plating || '').slice(0, 30), code]; });
     if (!lines.length){ toast('⚠ 견적서에 단가가 있는 품목이 없습니다 — 견적서에 단가를 먼저 넣어 주세요', 'var(--red)', 4000); return; }
     var info = { no: q.no || '', cur: cur, vat: cur === 'USD' ? '' : '별도', valid: q.validUntil || '', at: new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10), lines: lines };
     if (!confirm('고객사에 견적을 회신할까요?\n\n' + lines.map(function(l){ return '· ' + l[0] + ' / ' + l[1] + ' : ' + price(l[2], cur); }).join('\n') + '\n\n고객 J-PRO 화면 「견적 도착」에 이 단가가 보입니다.')) return;
