@@ -3179,7 +3179,7 @@ window.addEventListener('message', function(ev){
     <div class="fg"><label title="JPRO 견적 핵심">중량 (g) <span style="color:var(--gold-lt)">★</span></label><input class="fi" type="number" id="pd_weight" placeholder="실측 중량" step="0.1" oninput="updatePdCostAnalysis()"></div>
     <div class="fg"><label title="원가 계산용">입고단가 (¥)</label><input class="fi" type="number" id="pd_cnyPrice" placeholder="0" min="0" step="0.01" oninput="updatePdCostAnalysis();updatePdJproHint()"></div>
     <div class="fg"><label title="금은 순금 기준, 해리 금 10%·10K 15%·은 10% 자동">원자재 시세 (₩/g)</label><input class="fi" type="number" title="금은 순금 기준, 해리 금 10%·10K 15%·은 10% 자동" id="pd_matRate" placeholder="0" min="0" step="1" oninput="updatePdCostAnalysis()"></div>
-    <div class="fg"><label>마진 (%)</label><input class="fi" type="number" id="pd_marginPct" placeholder="30" min="0" max="99" step="1" title="OEM 품번: 권장 출고단가 = 생산원가 ÷ (1 − 마진/100)&#10;자사 브랜드(VV·VC·RH) 품번: 생산원가 × 1.1 로 계산되어 이 값은 쓰이지 않습니다" oninput="updatePdCostAnalysis()"></div>
+    <div class="fg"><label>마진 (%)</label><input class="fi" type="number" id="pd_marginPct" placeholder="30" min="0" max="99" step="1" title="OEM 품번: 권장 출고단가 = 생산원가 ÷ (1 − 마진/100)&#10;자사 브랜드(VV·VC·RH) 품번: 생산원가 × 1.1(금 소재 × 1.03) 로 계산되어 이 값은 쓰이지 않습니다" oninput="updatePdCostAnalysis()"></div>
   </div>
   <!-- 원가 분석 자동 표시 영역 -->
   <div id="pd_costAnalysis" style="margin-top:8px;padding:10px 14px;background:rgba(232,200,90,.06);border:1px solid rgba(232,200,90,.3);border-radius:6px;font-size:13px;display:none">
@@ -5363,7 +5363,7 @@ function _pdMarginInfo(p){
   const own = (typeof isOwnBrandCode==='function') && isOwnBrandCode(String(p.code||'').trim());
   // 소재별 기준 마진(DW 2026-11-17) — 화면엔 숫자를 쓰지 않고 색으로만 표시
   const m = String(p.mat||'') + ' ' + String(p.metal||'');
-  const target = own ? 9 : /골드|GOLD|\d+K\b/i.test(m) ? 20 : /실버|925|SILVER/i.test(m) ? 40 : /브라스|신주|BRASS/i.test(m) ? 60 : 30;
+  const target = own ? ((typeof isGoldMat==='function' && isGoldMat(p.mat)) ? 2 : 9) : /골드|GOLD|\d+K\b/i.test(m) ? 20 : /실버|925|SILVER/i.test(m) ? 40 : /브라스|신주|BRASS/i.test(m) ? 60 : 30;
   const pct = price>0 ? Math.round((price-cost)/price*1000)/10 : null;
   return { cost, price, pct, target, low: pct==null || pct < target };
 }
@@ -7291,7 +7291,7 @@ function updatePdCostAnalysis(){
   const wt = +weightEl.value || 0;
   const mr = +matRateEl.value || 0;
   const marginPct = Math.min(99, Math.max(0, +marginPctEl.value || 0));
-  // 🔒 자사 브랜드(VV·VC·RH)는 ×1.1 고정 — 쓰이지 않는 마진 입력을 잠근다 (값은 보존)
+  // 🔒 자사 브랜드(VV·VC·RH)는 ×1.1 고정 (금 소재는 ×1.03) — 쓰이지 않는 마진 입력을 잠근다 (값은 보존)
   if(marginPctEl){
     const _ownLock = isOwnBrandCode((document.getElementById('pd_code')?.value || '').trim());
     marginPctEl.disabled = _ownLock;
@@ -7299,7 +7299,7 @@ function updatePdCostAnalysis(){
     marginPctEl.style.color = _ownLock ? 'transparent' : '';   // 자사 브랜드는 마진 숫자를 보이지 않게 (헷갈림 방지, 값은 보존)
     marginPctEl.style.cursor = _ownLock ? 'not-allowed' : '';
     const _lbl = marginPctEl.previousElementSibling;
-    if(_lbl && _lbl.tagName==='LABEL') _lbl.textContent = _ownLock ? '마진 (자사 브랜드 ×1.1 고정)' : '마진 (%)';
+    if(_lbl && _lbl.tagName==='LABEL') _lbl.textContent = _ownLock ? ('마진 (자사 브랜드 ×'+ownBrandMarkup(document.getElementById('pd_mat')?.value||'')+' 고정)') : '마진 (%)';
   }
 
   // 생산원가 = 위안화 입고단가 × QUOTE_CN_RATE + 중량 × 시세
@@ -7336,13 +7336,14 @@ function updatePdCostAnalysis(){
     const _mp = document.getElementById('pd_marginPctDisplay'); if(_mp) _mp.textContent = '';
     return;
   }
-  // 권장 출고단가 — 자사 브랜드는 생산원가 × 1.1, OEM은 생산원가 ÷ (1 − 마진/100)
+  // 권장 출고단가 — 자사 브랜드는 생산원가 × 1.1(금 소재 × 1.03), OEM은 생산원가 ÷ (1 − 마진/100)
   const _pdCode = (document.getElementById('pd_code')?.value || '').trim();
   const _own = isOwnBrandCode(_pdCode);
-  const recommendedPrice = calcShipPrice(_pdCode, prodCost, marginPct) || 0;
+  const _pdMat = (document.getElementById('pd_mat')?.value || '');
+  const recommendedPrice = calcShipPrice(_pdCode, prodCost, marginPct, _pdMat) || 0;
   // 산식 안내 문구도 품번에 맞춰 바꾼다
   const _formulaEl = document.getElementById('pd_priceFormula');
-  if(_formulaEl) _formulaEl.textContent = _own ? '자사 브랜드: 생산원가 × 1.1' : '생산원가 ÷ (1 - 마진/100)';
+  if(_formulaEl) _formulaEl.textContent = _own ? ('자사 브랜드'+(isGoldMat(_pdMat)?'(금)':'')+': '+ownBrandMarkupLabel(_pdMat)) : '생산원가 ÷ (1 - 마진/100)';
 
   // 현재 출고단가 기준의 실제 마진 계산
   const currentPrice = +priceEl.value || 0;
@@ -7377,6 +7378,7 @@ function updatePdCostAnalysis(){
 // ════════════════════════════════════════════════════════════════
 // 🏷 출고단가 산출식 (2026-09 개정)
 //   자사 브랜드(VV·VC 비비케이트 / RH 루엘)  : 출고단가 = 생산원가 × 1.1
+//     └ 단, 금 소재(10K·14K·18K)는 생산원가 × 1.03 (2026-12-02 — 금값은 통과 비용이라 가산율을 낮춤)
 //   OEM(그 외 품번)                          : 출고단가 = 생산원가 ÷ (1 − 마진율/100)
 //   ※ 자사 브랜드는 마진율 필드를 계산에 쓰지 않는다(필드는 보존, 계산에서만 무시).
 //   ※ 생산원가가 0이면 null을 반환한다 — 호출부는 기존 출고단가를 그대로 두어야 한다
@@ -7384,24 +7386,30 @@ function updatePdCostAnalysis(){
 // ════════════════════════════════════════════════════════════════
 const OWN_BRAND_PREFIXES = ['VV','VC','RH'];   // VV·VC=비비케이트, RH=루엘(RUHEL)
 const OWN_BRAND_MARKUP   = 1.1;                // 자사 브랜드 가산율 (생산원가 +10%)
+const OWN_BRAND_GOLD_MARKUP = 1.03;            // 자사 브랜드 금 소재(10K·14K·18K) 가산율 (생산원가 +3%, 2026-12-02)
+// 소재 문자열이 금(10K·14K·18K)인지 — '14K 골드', '14k gold', '10k 골드' 등. 도금은 소재 필드가 아니라 판정하지 않는다
+function isGoldMat(mat){ return /(^|[^0-9])(10|14|18)\s*K/i.test(String(mat||'')); }
+function ownBrandMarkup(mat){ return isGoldMat(mat) ? OWN_BRAND_GOLD_MARKUP : OWN_BRAND_MARKUP; }
+function ownBrandMarkupLabel(mat){ return '생산원가 × ' + ownBrandMarkup(mat); }
 function isOwnBrandCode(code){
   const c = String(code||'').trim().toUpperCase();
   return OWN_BRAND_PREFIXES.some(function(pfx){ return c.startsWith(pfx); });
 }
 // 반환: 계산된 출고단가(원) 또는 null(생산원가 0 등으로 계산 불가 → 기존값 유지)
-function calcShipPrice(code, prodCost, marginPct){
+function calcShipPrice(code, prodCost, marginPct, mat){
   const cost = +prodCost || 0;
   if(cost <= 0) return null;                   // 생산원가 0 → 계산 건너뜀
   // 권장 출고단가는 100원 단위로 올림 (마진이 목표보다 낮아지지 않게)
   const _r100 = v => Math.ceil(Math.round(v) / 100) * 100;
-  if(isOwnBrandCode(code)) return _r100(cost * OWN_BRAND_MARKUP);
+  if(isOwnBrandCode(code)) return _r100(cost * ownBrandMarkup(mat));
   const mr = Math.min(99, Math.max(0, +marginPct || 0));
   return _r100(cost / (1 - mr/100));
 }
 window.calcShipPrice = calcShipPrice;
 window.isOwnBrandCode = isOwnBrandCode;
+window.ownBrandMarkup = ownBrandMarkup;
 
-// 🏷 자사 브랜드(VV·VC·RH) 출고단가 일괄 재계산 — 생산원가 × 1.1
+// 🏷 자사 브랜드(VV·VC·RH) 출고단가 일괄 재계산 — 생산원가 × 1.1 (금 소재 × 1.03)
 //   제외 규칙: ① 생산원가 0 (기존 수기 출고단가를 0으로 덮어쓰지 않기 위함)
 //              ② 출고단가수동(priceManual) — 사용자가 직접 넣은 값 보호
 //              ③ 계산값이 현재 값과 같은 항목
@@ -7413,10 +7421,10 @@ async function recalcOwnBrandShipPrices(){
     if(!isOwnBrandCode(p.code)) return;
     if((+p.prodCost||0) <= 0){ skipZeroCost++; return; }
     if(p.priceManual){ skipManual++; return; }
-    const next = calcShipPrice(p.code, p.prodCost, p.marginPct);
+    const next = calcShipPrice(p.code, p.prodCost, p.marginPct, p.mat);
     if(next == null) return;
     if(next === (+p.price||0)) return;
-    targets.push({p:p, from:(+p.price||0), to:next});
+    targets.push({p:p, from:(+p.price||0), to:next, rule:ownBrandMarkupLabel(p.mat)});
   });
   if(!targets.length){
     showToast(`재계산 대상 없음 — 생산원가 0: ${skipZeroCost}건 · 수동 입력: ${skipManual}건은 제외됩니다`,'var(--org)',5000);
@@ -7426,7 +7434,7 @@ async function recalcOwnBrandShipPrices(){
   const sample = targets.slice(0,6).map(function(t){
     return `${t.p.code||''} ₩${t.from.toLocaleString()} → ₩${t.to.toLocaleString()}`;
   }).join('\n');
-  const msg = `자사 브랜드 ${targets.length}건의 출고단가를 '생산원가 × 1.1'로 재계산합니다.\n`
+  const msg = `자사 브랜드 ${targets.length}건의 출고단가를 '생산원가 × 1.1' (금 소재는 × ${OWN_BRAND_GOLD_MARKUP})로 재계산합니다.\n`
             + `제외 — 생산원가 0: ${skipZeroCost}건 · 출고단가 수동 입력: ${skipManual}건\n\n`
             + sample + (targets.length>6 ? `\n… 외 ${targets.length-6}건` : '');
   showConfirm(msg, async function(){
@@ -7438,7 +7446,7 @@ async function recalcOwnBrandShipPrices(){
         id:(typeof genId==='function'?genId():String(Date.now())),
         ts:new Date().toISOString(), from:t.from, to:t.to,
         matRate:+p.matRate||0, costPrice:+p.costPrice||0,
-        note:'자사 브랜드 출고단가 재계산 (생산원가 × 1.1)'
+        note:'자사 브랜드 출고단가 재계산 ('+t.rule+')'
       });
       if(p.priceHistory.length > 50) p.priceHistory = p.priceHistory.slice(-50);
       p.price = t.to;
@@ -27632,7 +27640,7 @@ function switchTab(tab,el){
     const tipMsg = pdConnected ? '' : ' title="Notion 미연결 — 설정 후 사용 가능"';
     const onclickRegister = pdConnected ? 'openProductModal(null)' : 'pdRequireNotionWarning()';
     const onclickImport   = pdConnected ? 'openProductImport()'    : 'pdRequireNotionWarning()';
-    acts.innerHTML=`<button class="btn bp bs" onclick="${onclickRegister}" style="${disabledStyle}"${tipMsg}>+ 제품 등록</button><button class="btn bgo bs" onclick="${onclickImport}" style="${disabledStyle}"${tipMsg}>📥 이카운트 엑셀 업로드</button><button class="btn bgo bs" onclick="openImportHist()">📂 업로드 이력</button><button class="btn bgo bs" onclick="syncAllProductsToNotion()" title="동기화되지 않은 제품을 Notion에 일괄 업로드">☁ Notion 일괄 동기화</button><button class="btn bgo bs" onclick="pdBackfillTypesFromCode()" title="유형이 비어 있거나 '기타'인 제품을 품목코드 3~4번째 글자로 자동 분류 (JPRO 학습 데이터 정리)">🏷 유형 자동 채우기</button><button class="btn bgo bs" onclick="recalcOwnBrandShipPrices()" title="VV·VC·RH 품번의 출고단가를 '생산원가 × 1.1'로 재계산 (수동 입력·생산원가 0 항목은 제외)">🏷 자사 출고단가 재계산</button><button class="btn bgo bs" onclick="pdOpenExportMenu(this)" title="선택 항목(없으면 현재 필터 전체)을 사진 포함 엑셀/PDF로 출력">🖨 출력하기</button><button class="btn bgo bs" onclick="checkStorageAndOfferCleanup()" title="저장공간 사용량 확인·정리 — 사진이 R2로 안 올라가 용량이 찰 때 여기서 base64 사진을 R2로 옮겨 확보">🧹 저장공간</button>`;
+    acts.innerHTML=`<button class="btn bp bs" onclick="${onclickRegister}" style="${disabledStyle}"${tipMsg}>+ 제품 등록</button><button class="btn bgo bs" onclick="${onclickImport}" style="${disabledStyle}"${tipMsg}>📥 이카운트 엑셀 업로드</button><button class="btn bgo bs" onclick="openImportHist()">📂 업로드 이력</button><button class="btn bgo bs" onclick="syncAllProductsToNotion()" title="동기화되지 않은 제품을 Notion에 일괄 업로드">☁ Notion 일괄 동기화</button><button class="btn bgo bs" onclick="pdBackfillTypesFromCode()" title="유형이 비어 있거나 '기타'인 제품을 품목코드 3~4번째 글자로 자동 분류 (JPRO 학습 데이터 정리)">🏷 유형 자동 채우기</button><button class="btn bgo bs" onclick="recalcOwnBrandShipPrices()" title="VV·VC·RH 품번의 출고단가를 '생산원가 × 1.1'(금 소재 10K·14K·18K는 × 1.03)로 재계산 (수동 입력·생산원가 0 항목은 제외)">🏷 자사 출고단가 재계산</button><button class="btn bgo bs" onclick="pdOpenExportMenu(this)" title="선택 항목(없으면 현재 필터 전체)을 사진 포함 엑셀/PDF로 출력">🖨 출력하기</button><button class="btn bgo bs" onclick="checkStorageAndOfferCleanup()" title="저장공간 사용량 확인·정리 — 사진이 R2로 안 올라가 용량이 찰 때 여기서 base64 사진을 R2로 옮겨 확보">🧹 저장공간</button>`;
   }
   else if(tab==='sample'){
     acts.innerHTML='<button class="btn bp bs" onclick="openSmpMultiModal()">+ 샘플 의뢰서 작성</button><button class="btn bgo bs" onclick="smpImgBuf=[];smpSrcBuf=[];smpCadBuf=[];openSmpModal(null)" title="한 품목만 등록 (옛 방식)">+ 단일 품목</button>';
