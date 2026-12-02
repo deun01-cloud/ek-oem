@@ -418,3 +418,215 @@
   setInterval(function(){ if (!document.hidden) tick(); }, 3 * 60 * 1000);
   window.jproFactoryNow = tick;
 })();
+
+/* ── 💰 J-PRO 견적 요청 → EK 견적서 ─────────────────────────────  [2026-12-02]
+ * 고객이 J-PRO에서 「+ 견적 요청」으로 보낸 건은 노션 샘플의뢰 DB에 '[견적] 이름' + 메모 'J-PRO(견적)'로 들어온다.
+ * 샘플 의뢰가 아니므로 샘플 목록에서는 빼고(index.html isJproQuoteReq) 여기 「💰 견적 요청」 버튼에서 처리한다.
+ *  1) 「견적서로 만들기」 → 견적서 창을 고객사·품목(비교할 소재·도금별 1줄)·사진·수량으로 채워 엶. 저장하면 견적의 '연결 샘플'로 묶임
+ *  2) 「고객에게 회신」 → 연결된 견적서의 품목·단가를 샘플 메모에 'EK견적::{…}' 한 줄로 넣음 → 고객 화면 '견적 도착'에 표시
+ *     (+ 소통기록에 안내 한 줄, 견적서 상태 '작성중'이면 '발송'으로)
+ *  3) 「샘플 의뢰로 전환」 → 이름의 '[견적] '을 떼고 메모 표시를 'J-PRO(샘플·견적에서)'로 → 샘플 목록에 의뢰로 나옴
+ *  4) 「진행 안 함」 → 상태 '취소' (고객 화면에서도 빠짐)
+ * 저장은 플랫폼 기본 경로(debouncedSync: 실시간 서버 즉시 + 노션 백업)만 쓴다.
+ */
+(function(){
+  'use strict';
+  var MSG_DB = '7ca0d97e78b64790ba802b7e2c0544f5';   // 💬 J-PRO 소통기록
+  var st = { open: false, busy: false, showSent: false };
+  function ok(){ return typeof samples !== 'undefined' && Array.isArray(samples) && typeof quotes !== 'undefined' && typeof isJproQuoteReq === 'function'; }
+  function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, function(c){ return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]; }); }
+  function toast(m, c, ms){ try { showToast(m, c || 'var(--grn)', ms || 3000); } catch (_) {} }
+  function reqs(){ return samples.filter(isJproQuoteReq).sort(function(a, b){ return String(b.reqDate || '').localeCompare(String(a.reqDate || '')); }); }
+  function quoteOf(s){
+    var hit = quotes.filter(function(q){ return q && !q._deleted && (q.sampleIds || []).some(function(i){ return String(i) === String(s.id); }); });
+    return hit.sort(function(a, b){ return (+b.id || 0) - (+a.id || 0); })[0] || null;
+  }
+  var SENT_RE = /^EK견적::(.*)$/m;
+  function sentOf(s){ var m = String(s.desc || '').match(SENT_RE); if (!m) return null; try { return JSON.parse(m[1]); } catch (_) { return null; } }
+  function title(s){ return String(s.name || '').replace(/^\s*\[견적\]\s*/, '') || '견적 요청'; }
+  function clientName(s){
+    var m = String(s.manager || '').trim();
+    try { var c = (clients || []).find(function(x){ return x && (String(x.initials || '').trim().toUpperCase() === m.toUpperCase() || String(x.name || '').trim() === m); }); if (c && c.name) return c.name; } catch (_) {}
+    return m;
+  }
+  // 메모 풀기: 첫 줄 = 'J-PRO(견적) 이름(아이디)', 이어서 비교/예상 수량/목표 단가/스톤/그림 설명, 나머지는 고객 메모
+  function parse(s){
+    var o = { by: '', combos: [], qty: '', target: '', extra: [], memo: [] };
+    String(s.desc || '').split('\n').forEach(function(l, i){
+      var t = l.replace(/\t+/g, '  ').trim(); if (!t) return;
+      if (i === 0 && /^J-PRO\(/.test(t)){ o.by = t.replace(/^J-PRO\([^)]*\)\s*/, ''); return; }
+      if (SENT_RE.test(t)) return;
+      var m;
+      if ((m = t.match(/^비교:\s*(.*)$/))) { o.combos = m[1].split(/\s*\/\s*/).filter(Boolean); return; }
+      if ((m = t.match(/^예상 수량\s*(.*)$/))) { o.qty = m[1]; return; }
+      if ((m = t.match(/^목표 단가\s*(.*)$/))) { o.target = m[1]; return; }
+      if (/^(스톤|그림 설명):/.test(t)) { o.extra.push(t); return; }
+      o.memo.push(t);
+    });
+    return o;
+  }
+  // '925 실버 로듐' → 소재 '925 실버', 도금 '로듐' / '14K 골드' → 소재 그대로
+  function splitCombo(c){
+    var m = String(c || '').trim().match(/^(.*\S)\s+(무도금|로듐|골드도금|은도금|도금|화이트도금|로즈골드도금)$/);
+    return m ? { mat: m[1], plating: m[2] } : { mat: String(c || '').trim(), plating: '' };
+  }
+  function firstImg(s){ var f = (s.imgs || []).find(function(x){ var u = x && (x.url || x); return typeof u === 'string' && /^https?:/.test(u); }); return f ? (f.url || f) : ''; }
+  function code(s){ return s._notionId ? 'S-' + String(s._notionId).replace(/-/g, '').slice(-6).toUpperCase() : ''; }
+  function persist(s){
+    try { debouncedSync('sample', s, true); } catch (e) { try { realtimePublish('sample', s); } catch (_) {} }
+    try { save(); } catch (_) {}
+    try { renderTab(); } catch (_) {}
+  }
+  function price(v, cur){ v = +v || 0; return cur === 'USD' ? '$' + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : v.toLocaleString('ko-KR') + '원'; }
+
+  // 1) 견적서로 만들기
+  function makeQuote(s){
+    var o = parse(s), qty = (String(o.qty).match(/\d[\d,]*/) || ['1'])[0].replace(/,/g, '');
+    var img = firstImg(s), combos = o.combos.length ? o.combos : [[s.mat, s.plating].filter(Boolean).join(' ')];
+    openQuoteModal(null);
+    var rows = combos.map(function(c){ var x = splitCombo(c);
+      return { name: title(s), mat: x.mat || s.mat || '', plating: x.plating || s.plating || '', spec: s.type || '', weight: '', qty: +qty || 1, unitPrice: 0, cnPrice: 0, matRate: 0, note: o.target ? '목표 ' + o.target : '', img: img }; });
+    var set = function(id, v){ var el = document.getElementById(id); if (el){ el.value = v; } };
+    var name = clientName(s);
+    set('qt_vendor', name);
+    try { _qtOnVendorChange(name); } catch (_) {}
+    set('qt_subject', title(s));
+    // 고객 요청 메모는 내부 메모로 (고객 메모 칸은 견적서 PDF에 찍힘)
+    set('qt_intMemo', ['J-PRO 견적 요청 ' + code(s) + (o.by ? ' · ' + o.by : '') + (o.qty ? ' · 예상 수량 ' + o.qty : '') + (o.target ? ' · 목표 단가 ' + o.target : '')].concat(o.extra, o.memo).join('\n'));
+    _qtRowsBuf = rows;
+    _qtSampleIdsBuf = [s.id];
+    try { var ra = document.getElementById('qt_rowsArea'); if (ra) ra.innerHTML = _renderQtRows(); } catch (_) {}
+    try { _refreshQtSampleArea(); } catch (_) {}
+    try { _updateQtTotals(); } catch (_) {}
+    close();
+    toast('💰 견적 요청 내용으로 견적서를 채웠습니다 — 단가 넣고 저장하세요', 'var(--blu)', 4000);
+  }
+
+  // 2) 고객에게 회신
+  async function sendBack(s){
+    var q = quoteOf(s); if (!q) return;
+    var cur = (q.cur === 'USD' || (q.intl && q.intl.cur === 'USD')) ? 'USD' : 'KRW';
+    var lines = (q.rows || []).filter(function(r){ return r && String(r.name || '').trim() && +r.unitPrice > 0; })
+      .map(function(r){ return [String(r.name).slice(0, 80), [r.mat, r.plating].filter(Boolean).join(' ').slice(0, 60), +r.unitPrice]; });
+    if (!lines.length){ toast('⚠ 견적서에 단가가 있는 품목이 없습니다 — 견적서에 단가를 먼저 넣어 주세요', 'var(--red)', 4000); return; }
+    var info = { no: q.no || '', cur: cur, vat: cur === 'USD' ? '' : '별도', valid: q.validUntil || '', at: new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10), lines: lines };
+    if (!confirm('고객사에 견적을 회신할까요?\n\n' + lines.map(function(l){ return '· ' + l[0] + ' / ' + l[1] + ' : ' + price(l[2], cur); }).join('\n') + '\n\n고객 J-PRO 화면 「견적 도착」에 이 단가가 보입니다.')) return;
+    var line = 'EK견적::' + JSON.stringify(info);
+    s.desc = SENT_RE.test(String(s.desc || '')) ? String(s.desc).replace(SENT_RE, line) : String(s.desc || '') + '\n' + line;
+    persist(s);
+    if (!q.status || q.status === '작성중'){
+      q.status = '발송'; q.sentAt = new Date().toISOString();
+      try { slSave(); } catch (_) {}
+      try { realtimePublish('quote', q); } catch (_) {}
+      try { if (notionCfg.workerUrl && notionCfg.quoteDb) syncQuoteToNotion(q, true).catch(function(e){ console.warn('[견적 요청] 견적 노션', e); }); } catch (_) {}
+    }
+    var c = code(s);
+    if (c && typeof nCreate === 'function'){
+      try {
+        await nCreate(MSG_DB, { '내용': { title: [{ text: { content: '견적을 보내드렸습니다. 화면의 「견적 도착」에서 단가를 확인해 주세요.' + (info.valid ? ' (유효기한 ' + info.valid + ')' : '') } }] },
+          '이니셜': { rich_text: [{ text: { content: String(s.manager || '').trim().toUpperCase() } }] }, '대상': { select: { name: '견적' } },
+          '대상번호': { rich_text: [{ text: { content: c } }] }, '작성': { select: { name: 'EK' } }, '작성자': { rich_text: [{ text: { content: 'EK' } }] }, '확인': { checkbox: true } });
+      } catch (e){ console.warn('[견적 요청] 안내 메시지', e); }
+    }
+    toast('✓ 고객사에 견적을 회신했습니다 (' + (q.no || '견적서') + ')');
+    paint();
+  }
+
+  // 3) 샘플 의뢰로 전환 · 4) 진행 안 함
+  function toSample(s){
+    if (!confirm('「' + title(s) + '」을(를) 샘플 의뢰로 전환할까요?\n샘플 의뢰 현황의 「의뢰」에 나오고, 고객 화면에서도 샘플 진행 건으로 바뀝니다.')) return;
+    s.name = title(s);
+    s.desc = String(s.desc || '').replace(/J-PRO\(견적\)/, 'J-PRO(샘플·견적에서)');
+    persist(s);
+    toast('✓ 샘플 의뢰로 전환했습니다 — 샘플 목록에서 의뢰서를 정리해 주세요');
+    paint();
+  }
+  function drop(s){
+    if (!confirm('「' + title(s) + '」 견적 요청을 진행하지 않음(취소)으로 닫을까요?\n고객 화면에서도 이 요청이 빠집니다.')) return;
+    s.status = '취소';
+    persist(s);
+    toast('견적 요청을 닫았습니다', 'var(--t3)');
+    paint();
+  }
+
+  function css(pri){ return 'border:1px solid ' + (pri ? '#b7791f' : 'var(--bd,#ccc)') + ';background:' + (pri ? '#b7791f' : 'transparent') + ';color:' + (pri ? '#fff' : 'inherit') + ';border-radius:8px;padding:5px 10px;font-weight:600;cursor:pointer;font-size:12px'; }
+  function place(btn){
+    var ib = document.getElementById('jproInboxBtn'), left = 16;
+    if (ib){ var r = ib.getBoundingClientRect(); if (r.width) left = Math.round(r.right + 8); }
+    btn.style.left = left + 'px';
+    var p = document.getElementById('jproQuote'); if (p) p.style.left = Math.min(left, Math.max(16, window.innerWidth - p.offsetWidth - 16)) + 'px';
+  }
+  function paint(){
+    if (!ok()) return;
+    var list = reqs(), btn = document.getElementById('jproQuoteBtn');
+    if (!list.length){ if (btn) btn.remove(); close(); return; }
+    var fresh = list.filter(function(s){ return !quoteOf(s); }).length;
+    var draft = list.filter(function(s){ return quoteOf(s) && !sentOf(s); }).length;
+    var sent = list.length - fresh - draft;
+    if (!btn){
+      btn = document.createElement('button'); btn.id = 'jproQuoteBtn'; btn.type = 'button';
+      btn.style.cssText = 'position:fixed;left:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:9000;border:0;border-radius:999px;padding:10px 16px;font-weight:700;font-size:13px;cursor:pointer;background:#b7791f;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.18)';
+      btn.addEventListener('click', function(){ st.open ? close() : open(); });
+      document.body.appendChild(btn);
+    }
+    btn.textContent = '💰 견적 요청' + (fresh ? ' ' + fresh : '') + (draft ? ' · 회신 전 ' + draft : '') + (!fresh && !draft && sent ? ' · 회신함 ' + sent : '');
+    btn.title = '새 요청 ' + fresh + ' · 견적서 작성(회신 전) ' + draft + ' · 고객에게 회신함 ' + sent;
+    place(btn);
+    if (st.open) open();
+  }
+  function close(){ st.open = false; var p = document.getElementById('jproQuote'); if (p) p.remove(); }
+  function row(s){
+    var o = parse(s), q = quoteOf(s), sent = sentOf(s), img = firstImg(s), n = (s.imgs || []).length;
+    var badge = !q ? '<span style="background:#fde7c4;color:#8a5a00;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700">새 요청</span>'
+      : !sent ? '<span style="background:#e0ecfb;color:#1d4f91;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700">견적서 ' + esc(q.no || '') + ' · 회신 전</span>'
+      : '<span style="background:#ddf3e4;color:#1e6b3a;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700">회신함 ' + esc(sent.at || '') + ' · ' + esc(sent.no || '') + '</span>';
+    var facts = [o.combos.length ? '비교: ' + o.combos.join(' / ') : '', o.qty ? '예상 수량 ' + o.qty : '', o.target ? '목표 단가 ' + o.target : ''].filter(Boolean).join(' · ');
+    var acts = !q ? '<button type="button" data-act="make" style="' + css(true) + '">견적서로 만들기</button>'
+      : '<button type="button" data-act="openq" style="' + css(false) + '">견적서 열기</button><button type="button" data-act="send" style="' + css(!sent) + '">' + (sent ? '다시 회신' : '고객에게 회신') + '</button>';
+    return '<div data-id="' + esc(s.id) + '" style="border-top:1px solid var(--bd,#eee);padding:10px 0;display:flex;gap:10px">'
+      + (img ? '<img src="' + esc(img) + '" alt="" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--bd,#ddd);background:#fff;flex:0 0 auto">' : '<div style="width:56px;height:56px;border-radius:8px;background:var(--s2,#f3f3f3);flex:0 0 auto"></div>')
+      + '<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">'
+      + '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><b>' + esc(String(s.manager || '').toUpperCase()) + '</b> ' + esc(title(s)) + ' ' + badge + '</div>'
+      + '<div style="color:#777;font-size:12px">' + esc(clientName(s)) + ' · ' + esc(s.reqDate || '') + (n ? ' · 사진 ' + n + '장' : '') + (code(s) ? ' · <span style="font-family:monospace">' + esc(code(s)) + '</span>' : '') + '</div>'
+      + (facts ? '<div style="font-size:12px">' + esc(facts) + '</div>' : '')
+      + (o.memo.length ? '<div style="font-size:12px;color:#555;white-space:pre-wrap;max-height:4.2em;overflow:hidden" title="' + esc(o.memo.join('\n')) + '">' + esc(o.memo.join('\n')) + '</div>' : '')
+      + '<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;margin-top:2px">'
+      + '<button type="button" data-act="drop" style="' + css(false) + ';margin-right:auto;color:#999">진행 안 함</button>'
+      + acts + '<button type="button" data-act="sample" style="' + css(false) + '">샘플 의뢰로 전환</button></div>'
+      + '</div></div>';
+  }
+  function open(){
+    st.open = true;
+    ['jproInbox', 'jproFac'].forEach(function(id){ var x = document.getElementById(id); if (x) x.remove(); });
+    var p = document.getElementById('jproQuote');
+    if (!p){
+      p = document.createElement('div'); p.id = 'jproQuote';
+      p.style.cssText = 'position:fixed;left:16px;bottom:calc(64px + env(safe-area-inset-bottom,0px));z-index:9000;width:min(480px,calc(100vw - 32px));max-height:70vh;overflow:auto;background:var(--bg,#fff);color:var(--t1,#111);border:1px solid var(--bd,#ddd);border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.2);padding:14px;font-size:13px';
+      document.body.appendChild(p);
+      p.addEventListener('click', onClick);
+    }
+    var list = reqs(), act = list.filter(function(s){ return !sentOf(s); }), done = list.filter(function(s){ return !!sentOf(s); });
+    p.innerHTML = '<div style="display:flex;align-items:center;gap:8px"><b style="font-size:15px">💰 J-PRO 견적 요청</b><span style="margin-left:auto"></span><button type="button" data-act="close" style="' + css(false) + '">닫기</button></div>'
+      + '<div style="margin-top:6px;color:#777;font-size:12px">고객이 J-PRO 「견적 요청」으로 보낸 건입니다. 샘플 목록에는 나오지 않습니다.</div>'
+      + (act.map(row).join('') || '<div style="padding:12px 0;color:#888">처리할 새 요청이 없습니다.</div>')
+      + (done.length ? '<div style="border-top:1px solid var(--bd,#eee);padding-top:8px;margin-top:4px"><button type="button" data-act="toggle" style="' + css(false) + '">' + (st.showSent ? '▾' : '▸') + ' 고객에게 회신한 요청 ' + done.length + '건</button></div>' + (st.showSent ? done.map(row).join('') : '') : '');
+    place(document.getElementById('jproQuoteBtn') || p);
+  }
+  function onClick(e){
+    var b = e.target.closest('button'); if (!b) return;
+    var act = b.getAttribute('data-act');
+    if (act === 'close'){ close(); return; }
+    if (act === 'toggle'){ st.showSent = !st.showSent; open(); return; }
+    var r = b.closest('[data-id]'); if (!r) return;
+    var s = samples.find(function(x){ return String(x.id) === r.getAttribute('data-id'); }); if (!s) return;
+    if (act === 'make') return makeQuote(s);
+    if (act === 'openq'){ var q = quoteOf(s); if (q){ close(); openQuoteModal(q.id); } return; }
+    if (act === 'send'){ if (st.busy) return; st.busy = true; Promise.resolve(sendBack(s)).finally(function(){ st.busy = false; }); return; }
+    if (act === 'sample') return toSample(s);
+    if (act === 'drop') return drop(s);
+  }
+  // 샘플이 들어오거나 견적서가 저장되면 숫자가 바뀌므로 자주(가볍게) 다시 그림
+  setTimeout(paint, 13000);
+  setInterval(function(){ if (!document.hidden && !st.open) paint(); else { var b = document.getElementById('jproQuoteBtn'); if (b) place(b); } }, 5000);
+  window.jproQuoteNow = paint;
+})();
