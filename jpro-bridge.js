@@ -470,6 +470,45 @@
     var m = String(c || '').trim().match(/^(.*\S)\s+(무도금|로듐|골드도금|은도금|도금|화이트도금|로즈골드도금)$/);
     return m ? { mat: m[1], plating: m[2] } : { mat: String(c || '').trim(), plating: '' };
   }
+  // [2026-12-02] 고객이 견적 요청에 올린 파일 — 사진은 예시이미지(imgs), 그 밖의 파일(PDF·AI·엑셀 등)은 작업지시서(sourceDoc)로 들어옴
+  function isImgF(f){ var u = String((f && (f.url || f)) || ''); return /^image\//.test((f && f.type) || '') || /\.(png|jpe?g|gif|webp|bmp|heic)(\?|$)/i.test(decodeURIComponent(u.split('#')[0])); }
+  function attFiles(s){
+    var out = [], seen = {};
+    (s.imgs || []).concat(s.sourceDoc || []).forEach(function(f){
+      var u = f && (f.url || f); if (typeof u !== 'string' || !/^https?:/.test(u) || seen[u]) return; seen[u] = 1;
+      var nm = (f && f.name) || decodeURIComponent(u.split('?')[0].split('/').pop() || '파일');
+      out.push({ url: u, name: nm, img: isImgF(f) });
+    });
+    return out;
+  }
+  // 다른 주소(R2) 파일은 <a download>가 무시되므로 받아서 저장. 막히면 새 탭으로 엶
+  async function download(f){
+    try {
+      var r = await fetch(f.url); if (!r.ok) throw new Error(r.status);
+      var b = await r.blob(), u = URL.createObjectURL(b), a = document.createElement('a');
+      a.href = u; a.download = f.name || 'file'; document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(function(){ URL.revokeObjectURL(u); }, 4000);
+    } catch (_) { window.open(f.url, '_blank', 'noopener'); }
+  }
+  function attHtml(s){
+    var a = attFiles(s); if (!a.length) return '';
+    return '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">'
+      + a.map(function(f, i){
+        return f.img
+          ? '<span style="position:relative;display:inline-block"><img src="' + esc(f.url) + '" data-zoom="' + i + '" title="' + esc(f.name) + ' — 누르면 크게" loading="lazy" alt="" style="width:44px;height:44px;object-fit:cover;border-radius:6px;border:1px solid var(--bd,#ddd);background:#fff;cursor:zoom-in"><button type="button" data-act="dl" data-i="' + i + '" title="받기: ' + esc(f.name) + '" style="position:absolute;right:-5px;bottom:-5px;width:18px;height:18px;border-radius:50%;border:0;background:#333;color:#fff;font-size:10px;line-height:18px;padding:0;cursor:pointer">⬇</button></span>'
+          : '<button type="button" data-act="dl" data-i="' + i + '" title="받기" style="border:1px solid var(--bd,#ccc);background:transparent;color:inherit;border-radius:6px;padding:3px 8px;font-size:11.5px;cursor:pointer;max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">📎 ' + esc(f.name) + ' ⬇</button>';
+      }).join('')
+      + (a.length > 1 ? '<button type="button" data-act="dlall" style="border:0;background:none;color:#b7791f;font-weight:700;font-size:12px;cursor:pointer;padding:2px 4px">⬇ 모두 받기 (' + a.length + ')</button>' : '')
+      + '</div>';
+  }
+  function zoom(f){
+    var o = document.createElement('div');
+    o.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.85);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;cursor:zoom-out;padding:16px;box-sizing:border-box';
+    o.innerHTML = '<img src="' + esc(f.url) + '" alt="" style="max-width:100%;max-height:calc(100% - 40px);object-fit:contain;border-radius:8px;background:#fff"><div style="color:#fff;font-size:14px">' + esc(f.name) + '</div>';
+    var off = function(e){ if (!e || e.type === 'click' || e.key === 'Escape'){ o.remove(); document.removeEventListener('keydown', off); } };
+    o.addEventListener('click', off); document.addEventListener('keydown', off);
+    document.body.appendChild(o);
+  }
   function firstImg(s){ var f = (s.imgs || []).find(function(x){ var u = x && (x.url || x); return typeof u === 'string' && /^https?:/.test(u); }); return f ? (f.url || f) : ''; }
   function code(s){ return s._notionId ? 'S-' + String(s._notionId).replace(/-/g, '').slice(-6).toUpperCase() : ''; }
   function persist(s){
@@ -576,7 +615,7 @@
   }
   function close(){ st.open = false; var p = document.getElementById('jproQuote'); if (p) p.remove(); }
   function row(s){
-    var o = parse(s), q = quoteOf(s), sent = sentOf(s), img = firstImg(s), n = (s.imgs || []).length;
+    var o = parse(s), q = quoteOf(s), sent = sentOf(s), img = firstImg(s), att = attFiles(s), n = att.length;
     var badge = !q ? '<span style="background:#fde7c4;color:#8a5a00;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700">새 요청</span>'
       : !sent ? '<span style="background:#e0ecfb;color:#1d4f91;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700">견적서 ' + esc(q.no || '') + ' · 회신 전</span>'
       : '<span style="background:#ddf3e4;color:#1e6b3a;border-radius:6px;padding:1px 6px;font-size:11px;font-weight:700">회신함 ' + esc(sent.at || '') + ' · ' + esc(sent.no || '') + '</span>';
@@ -584,12 +623,13 @@
     var acts = !q ? '<button type="button" data-act="make" style="' + css(true) + '">견적서로 만들기</button>'
       : '<button type="button" data-act="openq" style="' + css(false) + '">견적서 열기</button><button type="button" data-act="send" style="' + css(!sent) + '">' + (sent ? '다시 회신' : '고객에게 회신') + '</button>';
     return '<div data-id="' + esc(s.id) + '" style="border-top:1px solid var(--bd,#eee);padding:10px 0;display:flex;gap:10px">'
-      + (img ? '<img src="' + esc(img) + '" alt="" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--bd,#ddd);background:#fff;flex:0 0 auto">' : '<div style="width:56px;height:56px;border-radius:8px;background:var(--s2,#f3f3f3);flex:0 0 auto"></div>')
+      + (img ? '<img src="' + esc(img) + '" data-zoom="0" alt="" style="cursor:zoom-in;width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid var(--bd,#ddd);background:#fff;flex:0 0 auto">' : '<div style="width:56px;height:56px;border-radius:8px;background:var(--s2,#f3f3f3);flex:0 0 auto"></div>')
       + '<div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:4px">'
       + '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"><b>' + esc(String(s.manager || '').toUpperCase()) + '</b> ' + esc(title(s)) + ' ' + badge + '</div>'
-      + '<div style="color:#777;font-size:12px">' + esc(clientName(s)) + ' · ' + esc(s.reqDate || '') + (n ? ' · 사진 ' + n + '장' : '') + (code(s) ? ' · <span style="font-family:monospace">' + esc(code(s)) + '</span>' : '') + '</div>'
+      + '<div style="color:#777;font-size:12px">' + esc(clientName(s)) + ' · ' + esc(s.reqDate || '') + (n ? ' · 첨부 ' + n + '개' : ' · 첨부 없음') + (code(s) ? ' · <span style="font-family:monospace">' + esc(code(s)) + '</span>' : '') + '</div>'
       + (facts ? '<div style="font-size:12px">' + esc(facts) + '</div>' : '')
       + (o.memo.length ? '<div style="font-size:12px;color:#555;white-space:pre-wrap;max-height:4.2em;overflow:hidden" title="' + esc(o.memo.join('\n')) + '">' + esc(o.memo.join('\n')) + '</div>' : '')
+      + attHtml(s)
       + '<div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;margin-top:2px">'
       + '<button type="button" data-act="drop" style="' + css(false) + ';margin-right:auto;color:#999">진행 안 함</button>'
       + acts + '<button type="button" data-act="sample" style="' + css(false) + '">샘플 의뢰로 전환</button></div>'
@@ -613,12 +653,16 @@
     place(document.getElementById('jproQuoteBtn') || p);
   }
   function onClick(e){
+    var z = e.target.closest('img[data-zoom]');
+    if (z){ var zr = z.closest('[data-id]'), zs = zr && samples.find(function(x){ return String(x.id) === zr.getAttribute('data-id'); }); if (zs){ var zf = attFiles(zs).filter(function(f){ return f.img; }), zi = attFiles(zs)[+z.getAttribute('data-zoom')]; zoom(zi && zi.img ? zi : zf[0] || { url: z.src, name: '' }); } return; }
     var b = e.target.closest('button'); if (!b) return;
     var act = b.getAttribute('data-act');
     if (act === 'close'){ close(); return; }
     if (act === 'toggle'){ st.showSent = !st.showSent; open(); return; }
     var r = b.closest('[data-id]'); if (!r) return;
     var s = samples.find(function(x){ return String(x.id) === r.getAttribute('data-id'); }); if (!s) return;
+    if (act === 'dl'){ var f = attFiles(s)[+b.getAttribute('data-i')]; if (f) download(f); return; }
+    if (act === 'dlall'){ var all = attFiles(s); (async function(){ for (var i = 0; i < all.length; i++){ await download(all[i]); await new Promise(function(r){ setTimeout(r, 400); }); } })(); toast('⬇ 첨부 ' + all.length + '개를 받습니다', 'var(--blu)', 2500); return; }
     if (act === 'make') return makeQuote(s);
     if (act === 'openq'){ var q = quoteOf(s); if (q){ close(); openQuoteModal(q.id); } return; }
     if (act === 'send'){ if (st.busy) return; st.busy = true; Promise.resolve(sendBack(s)).finally(function(){ st.busy = false; }); return; }
