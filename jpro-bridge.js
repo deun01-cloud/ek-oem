@@ -650,7 +650,7 @@
       +   '<div style="' + one + ';font-size:12px;color:var(--t2,#555)">' + esc(summary || o.memo[0] || '') + '</div>'
       + '</div>'
       + '<div style="display:flex;gap:6px;align-items:center;flex:0 0 auto">' + primary
-      +   '<span style="color:var(--t3,#999);font-size:12px;width:56px;text-align:right">' + (isOpen ? '접기 ▴' : '열어보기 ▾') + '</span></div>'
+      +   '<span style="color:var(--t3,#999);font-size:12px;white-space:nowrap;min-width:64px;text-align:right">' + (isOpen ? '접기 ▴' : '열어보기 ▾') + '</span></div>'
       + '</div>';
     var body = '';
     if (isOpen){
@@ -660,7 +660,7 @@
         + '<button type="button" data-act="sample" style="' + css(false) + '">샘플 의뢰로 전환</button>';
       var dl = function(k, v){ return v ? '<div style="display:flex;gap:10px;font-size:12px;line-height:1.6"><span style="color:var(--t3,#999);width:64px;flex:0 0 auto">' + k + '</span><span style="flex:1;min-width:0;white-space:pre-wrap;word-break:break-word">' + esc(v) + '</span></div>' : ''; };
       body = '<div style="margin:0 4px 12px 60px;padding:10px 12px;border-radius:8px;background:var(--s1,#faf8f4);display:flex;flex-direction:column;gap:8px">'
-        + '<div>' + dl('고객사', clientName(s) + (o.by ? ' · ' + o.by : '')) + dl('번호', code(s)) + dl('비교', o.combos.join(' / ')) + dl('예상 수량', o.qty) + dl('목표 단가', o.target)
+        + '<div>' + dl('고객사', o.by ? (o.by.indexOf(clientName(s)) === 0 ? o.by : clientName(s) + ' · ' + o.by) : clientName(s)) + dl('번호', code(s)) + dl('비교', o.combos.join(' / ')) + dl('예상 수량', o.qty) + dl('목표 단가', o.target)
         + (sent ? dl('회신', (sent.no || '') + ' · ' + (sent.at || '') + ' · ' + (sent.lines || []).map(function(l){ return l[0] + ' ' + l[1] + ' ' + price(l[2], sent.cur); }).join(', ')) : '')
         + dl('요청 사항', o.memo.concat(o.extra).join('\n')) + '</div>'
         + (n ? '<div><div style="font-size:12px;color:var(--t3,#999);margin-bottom:4px">첨부 ' + n + '개</div>' + attHtml(s) + '</div>' : '')
