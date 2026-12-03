@@ -3275,8 +3275,13 @@ window.addEventListener('message', function(ev){
   <!-- [2026-12-03] 오와 열: 위·아래 칸과 같은 3칸 줄로 — ①원가 재료 ②가격 ③개발비·재고 -->
   <div class="fr3">
     <div class="fg"><label title="JPRO 견적 핵심">중량 (g) <span style="color:var(--gold-lt)">★</span></label><input class="fi" type="number" id="pd_weight" placeholder="실측 중량" step="0.1" oninput="updatePdCostAnalysis()"></div>
-    <div class="fg"><label title="원가 계산용">입고단가 (¥)</label><input class="fi" type="number" id="pd_cnyPrice" placeholder="0" min="0" step="0.01" oninput="updatePdCostAnalysis();updatePdJproHint()"></div>
-    <div class="fg"><label title="금은 순금 기준, 해리 금 10%·10K 15%·은 10% 자동">원자재 시세 (₩/g)</label><input class="fi" type="number" title="금은 순금 기준, 해리 금 10%·10K 15%·은 10% 자동" id="pd_matRate" placeholder="0" min="0" step="1" oninput="updatePdCostAnalysis()"></div>
+    <div class="fg">
+      <!-- [2026-12-03] 완사입: 완성품을 사 오는 제품 — 완사입가만 넣고 그때 금값은 기록만 (원가 = 완사입가) -->
+      <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px"><label id="pd_cnyLbl" title="원가 계산용" style="margin-bottom:0">입고단가 (¥)</label><label style="margin:0 0 0 auto;display:inline-flex;align-items:center;gap:3px;cursor:pointer;font-weight:700;color:var(--gold-lt);text-transform:none;letter-spacing:0" title="완성품을 사 오는 제품: 완사입가(원)만 넣으면 생산원가 = 완사입가. 원자재 시세 칸은 매입 당시 금값 기록용(계산 안 씀)"><input type="checkbox" id="pd_buyFull" onchange="onPdBuyFullToggle()" style="margin:0;width:12px;height:12px">완사입</label></div>
+      <input class="fi" type="number" id="pd_cnyPrice" placeholder="0" min="0" step="0.01" oninput="updatePdCostAnalysis();updatePdJproHint()">
+      <input class="fi" type="number" id="pd_buyPrice" placeholder="완사입 금액 (원)" min="0" step="1" style="display:none" oninput="updatePdCostAnalysis()">
+    </div>
+    <div class="fg"><label id="pd_matRateLbl" title="금은 순금 기준, 해리 금 10%·10K 15%·은 10% 자동">원자재 시세 (₩/g)</label><input class="fi" type="number" title="금은 순금 기준, 해리 금 10%·10K 15%·은 10% 자동" id="pd_matRate" placeholder="0" min="0" step="1" oninput="updatePdCostAnalysis()"></div>
   </div>
   <div class="fr3">
     <div class="fg"><label title="위안가가 있으면 자동 계산">생산원가 (원)</label><input class="fi" type="number" id="pd_costPrice" placeholder="0" min="0" title="위안가가 있으면 자동 계산"></div>
@@ -7272,6 +7277,9 @@ function openProductModal(idOrNull){
   sv('pd_price',p?p.price||'':'');sv('pd_costPrice',p?p.costPrice||'':'');
   sv('pd_devCost',p?p.devCost||'':'');
   sv('pd_cnyPrice', p?p.cnyPrice||'':'');
+  { const _bf=document.getElementById('pd_buyFull'); if(_bf) _bf.checked = !!(p && p.buyType==='완사입'); }
+  sv('pd_buyPrice', (p && p.buyType==='완사입') ? (p.costPrice||'') : '');
+  _pdApplyBuyFullUI();
   sv('pd_stock',p?p.stock||0:0);sv('pd_safetyStock',p?p.safetyStock||0:0);
   sv('pd_weight',p?p.weight||'':'');
   // 원가 분석 필드 (시세, 마진)
@@ -7388,6 +7396,26 @@ function _pdCostCalc(cny, wt, mr, mat){
   if(metal && (!(wt>0) || !(mr>0))) return { ok:false, reason: !(wt>0) && !(mr>0) ? '중량·원자재 시세 입력 필요' : (!(wt>0) ? '중량 입력 필요' : '원자재 시세 입력 필요') };
   return { ok:true, cost: Math.round(cny * RATE + wt * mr * matCostFactor(mat)) };
 }
+// 🛒 완사입 (2026-12-03) — 완성품을 사 오는 제품: 생산원가 = 완사입가, 원자재 시세 칸은 매입 당시 금값 기록용
+function _pdIsBuyFull(){ const b=document.getElementById('pd_buyFull'); return !!(b && b.checked); }
+function _pdApplyBuyFullUI(){
+  const on=_pdIsBuyFull();
+  const cny=document.getElementById('pd_cnyPrice'), buy=document.getElementById('pd_buyPrice');
+  if(cny) cny.style.display = on ? 'none' : '';
+  if(buy) buy.style.display = on ? '' : 'none';
+  const l1=document.getElementById('pd_cnyLbl'); if(l1){ l1.textContent = on ? '완사입가 (원)' : '입고단가 (¥)'; l1.title = on ? '완성품 매입 금액 — 이 값이 생산원가' : '원가 계산용'; }
+  const l2=document.getElementById('pd_matRateLbl'); if(l2){ l2.textContent = on ? '매입 당시 금값 (₩/g)' : '원자재 시세 (₩/g)'; l2.title = on ? '기록용 — 원가 계산에 쓰지 않음' : '금은 순금 기준, 해리 금 10%·10K 15%·은 10% 자동'; }
+}
+function onPdBuyFullToggle(){
+  const on=_pdIsBuyFull();
+  const cny=document.getElementById('pd_cnyPrice'), buy=document.getElementById('pd_buyPrice'), cost=document.getElementById('pd_costPrice');
+  if(on){
+    if(buy && !buy.value && cost && +cost.value>0 && !(+(cny&&cny.value)>0)) buy.value = cost.value;   // 직접 넣어 둔 생산원가가 있으면 완사입가로
+    if(cny) cny.value = '';   // 완사입은 위안가 없음
+  } else if(cost){ cost.readOnly=false; cost.style.opacity=''; }
+  _pdApplyBuyFullUI();
+  updatePdCostAnalysis(); try{ updatePdJproHint(); }catch(_){}
+}
 function updatePdCostAnalysis(){
   const cnyPriceEl = document.getElementById('pd_cnyPrice');
   const weightEl = document.getElementById('pd_weight');
@@ -7417,7 +7445,8 @@ function updatePdCostAnalysis(){
   const _pdMatVal = (document.getElementById('pd_mat')||{}).value;
   const _purity = matPurity(_pdMatVal);
   const _mf = matCostFactor(_pdMatVal);
-  const _calc = _pdCostCalc(cny, wt, mr, _pdMatVal);
+  const _buyFull = _pdIsBuyFull(), _buyAmt = +(document.getElementById('pd_buyPrice')||{}).value || 0;
+  const _calc = _buyFull ? (_buyAmt>0 ? { ok:true, cost:Math.round(_buyAmt) } : { ok:false, reason:'완사입가 입력 필요' }) : _pdCostCalc(cny, wt, mr, _pdMatVal);
   const prodCost = _calc.ok ? _calc.cost : 0;
   const _cfEl = document.getElementById('pd_costFormula');
   if(_cfEl) _cfEl.textContent = isGoldMat(_pdMatVal)
@@ -7425,7 +7454,8 @@ function updatePdCostAnalysis(){
     : (isSilverMat(_pdMatVal) ? '위안가×' + QUOTE_CN_RATE + ' + 중량×은시세×' + (1 + matLossRate(_pdMatVal)).toFixed(2).replace(/0$/,'') + '(해리)' : '위안가×' + QUOTE_CN_RATE + ' + 중량×시세');
 
   // 입력값이 모두 0이면 분석 영역 숨김
-  if(cny === 0 && wt === 0 && mr === 0){
+  if(_buyFull && _cfEl) _cfEl.textContent = '완사입' + (mr ? ' · 매입 당시 금값 ₩' + mr.toLocaleString() + '/g (기록용)' : ' · 매입 당시 금값 미입력');
+  if(cny === 0 && wt === 0 && mr === 0 && !(_buyFull && _buyAmt > 0)){
     analysisEl.style.display = 'none';
     return;
   }
@@ -7434,7 +7464,8 @@ function updatePdCostAnalysis(){
   // 생산원가 칸: 위안가가 있고 계산되면 자동으로 채움(직접 수정 불가). 계산 불가면 비워 둠
   const _costEl = document.getElementById('pd_costPrice');
   if(_costEl){
-    if(cny>0 && _calc.ok){ _costEl.value = prodCost; _costEl.readOnly = true; _costEl.style.opacity='.75'; }
+    if(_buyFull){ _costEl.value = _buyAmt>0 ? Math.round(_buyAmt) : ''; _costEl.placeholder = '= 완사입가'; _costEl.readOnly = true; _costEl.style.opacity='.75'; }
+    else if(cny>0 && _calc.ok){ _costEl.value = prodCost; _costEl.readOnly = true; _costEl.style.opacity='.75'; }
     else if(cny>0){ _costEl.value = ''; _costEl.placeholder = '계산 불가'; _costEl.readOnly = true; _costEl.style.opacity='.75'; }
     else { _costEl.readOnly = false; _costEl.style.opacity=''; _costEl.placeholder='0'; }
   }
@@ -7675,7 +7706,7 @@ function _renderPriceHist(p){
         const col = up ? '#c0392b' : '#2E7D32';
         return '<div style="display:grid;grid-template-columns:1.5fr 1.6fr 1fr 1fr 32px;padding:7px 10px;border-top:1px solid var(--bdr);align-items:center">'
           + '<span style="color:var(--t2)">'+_dt(h.ts)+'</span>'
-          + '<span><span style="font-size:10.5px;color:var(--t3)">'+(h.kind==='cost'?'생산원가 ':'출고단가 ')+'</span><span style="color:var(--t3)">'+_won(h.from)+'</span> \u2192 <b style="color:'+col+'">'+_won(h.to)+'</b> <span style="color:'+col+';font-size:10px">'+arrow+'</span></span>'
+          + '<span><span style="font-size:10.5px;color:var(--t3)">'+(h.kind==='cost'?(h.buy?'완사입가 ':'생산원가 '):'출고단가 ')+'</span><span style="color:var(--t3)">'+_won(h.from)+'</span> \u2192 <b style="color:'+col+'">'+_won(h.to)+'</b> <span style="color:'+col+';font-size:10px">'+arrow+'</span></span>'
           + '<span style="color:var(--t2)">'+(h.matRate?_won(h.matRate):'\u2013')+'</span>'
           + '<span style="color:var(--t2)">'+(h.kind==='cost'?_won(h.to):(h.costPrice?_won(h.costPrice):'\u2013'))+'</span>'
           + '<span style="text-align:right"><button onclick="deletePriceHist(\''+(h.id||'')+'\')" title="이 기록 삭제" style="background:none;border:none;color:var(--t3);cursor:pointer;font-size:13px;padding:2px" onmouseover="this.style.color=\'var(--red)\'" onmouseout="this.style.color=\'var(--t3)\'">🗑</button></span>'
@@ -7784,15 +7815,19 @@ function saveProduct(){
     marginPct: +gv('pd_marginPct')||0,
     cnyPrice:  +gv('pd_cnyPrice')||0, // 위안화 입고단가 (원가 계산용)
     prodCost: (function(){
+      if(_pdIsBuyFull()) return Math.round(+gv('pd_buyPrice')||0);   // 🛒 완사입: 생산원가 = 완사입가
       const c = _pdCostCalc(+gv('pd_cnyPrice')||0, +gv('pd_weight')||0, +gv('pd_matRate')||0, gv('pd_mat'));
       return c.ok ? c.cost : 0;   // 금·은인데 중량·시세가 없으면 계산 불가 → 0
     })(),
+    buyType: _pdIsBuyFull() ? '완사입' : '',   // 🛒 매입방식 (2026-12-03)
     priceManual: !!window._pdPriceManual, // 출고단가 수동 입력 모드 여부
     factory:gv('pd_factory'),   // 🏭 생산 공장
     createdDate:gv('pd_createdDate')||toLocalDateStr(new Date()),
     lastModified:gv('pd_lastModified'),
     imgs:[...pdImgBuf]
   };
+  // 🛒 완사입: 위안가 없음, 생산원가 = 완사입가
+  if(obj.buyType==='완사입'){ obj.cnyPrice = 0; obj.costPrice = +obj.prodCost||0; }
   // 💰 생산원가 = 위안가가 있으면 계산값(계산 불가면 0), 없으면 직접 입력값
   if((+obj.cnyPrice||0) > 0){
     const _old = id ? productDB.find(x=>String(x.id)===String(id)) : null;
@@ -7803,7 +7838,7 @@ function saveProduct(){
     const _oc = productDB.find(x=>String(x.id)===String(id));
     if(_oc && (+_oc.costPrice||0) !== (+obj.costPrice||0) && ((+_oc.costPrice||0) > 0 || (+obj.costPrice||0) > 0)){
       const _h = Array.isArray(_oc.priceHistory) ? _oc.priceHistory.slice() : [];
-      _h.push({ id:(typeof genId==='function'?genId():String(Date.now())), kind:'cost', ts:new Date().toISOString(), from:+_oc.costPrice||0, to:+obj.costPrice||0, matRate:+obj.matRate||0, cny:+obj.cnyPrice||0 });
+      _h.push({ id:(typeof genId==='function'?genId():String(Date.now())), kind:'cost', ts:new Date().toISOString(), from:+_oc.costPrice||0, to:+obj.costPrice||0, matRate:+obj.matRate||0, cny:+obj.cnyPrice||0, ...(obj.buyType==='완사입'?{buy:1}:{}) });
       obj.priceHistory = _h.length > 50 ? _h.slice(-50) : _h;
     }
   }
@@ -15283,6 +15318,7 @@ function mapNotionProduct(row){
     bcOnSale:    !!np.check(p['판매중']),        // 🛍 브랜드커머스 판매중 여부
     devCost:    np.number(p['개발비']),
     cnyPrice:   np.number(p['위안화입고단가']),
+    buyType:    np.select(p['매입방식'])==='완사입' ? '완사입' : '',   // 🛒 (2026-12-03)
     factory:    np.text(p['생산공장']),
     ...(function(){ try{ var o=JSON.parse(np.text(p['단가승인JSON'])||'null'); if(!o) return {}; var r={}; if(o.a) r.priceApproval=o.a; if(o.adj) r.priceAdjust=o.adj; return r; }catch(e){ return {}; } })(),
     matRate:    np.number(p['원자재시세']),
@@ -22168,6 +22204,7 @@ async function syncProductToNotion(pd, update){
     "제작노트":{"rich_text":chunkRichText(pd.prodNote||'')},
   };
   if(pd.difficulty) p["난이도"]={"select":{"name":pd.difficulty}}; else p["난이도"]={"select":null};
+  p["매입방식"] = {"select":{"name": pd.buyType==='완사입' ? '완사입' : '공장 생산'}};   // 🛒 (2026-12-03)
   // 🛡 base64-only 이미지면 이미지JSON을 payload에서 제외 → 노션의 기존 사진 보존
   if(_skipImgField){
     delete p["이미지JSON"];
