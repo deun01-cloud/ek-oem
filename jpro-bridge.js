@@ -87,7 +87,7 @@
         + photoLinks(txt(m, '사진JSON'))
         + '<textarea rows="2" placeholder="답변 (고객 화면 소통 기록에 바로 보입니다 · 사진은 붙여넣기도 됩니다)" style="width:100%;box-sizing:border-box;border:1px solid var(--bd,#ccc);border-radius:8px;padding:6px 8px;font:inherit;background:transparent;color:inherit"></textarea>'
         + '<div data-att-strip style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">' + attHtml(m.id) + '</div>'
-        + '<div style="display:flex;gap:6px;justify-content:flex-end;align-items:center"><label style="' + btnCss(false) + ';margin-right:auto;display:inline-flex;align-items:center;gap:4px">📷 사진 첨부<input type="file" accept="image/*" multiple data-att style="display:none"></label><button type="button" data-act="ok" style="' + btnCss(false) + '">확인만</button><button type="button" data-act="reply" style="' + btnCss(true) + '">답변 보내기</button></div></div>';
+        + '<div style="display:flex;gap:6px;justify-content:flex-end;align-items:center"><label style="' + btnCss(false) + ';margin-right:auto;display:inline-flex;align-items:center;gap:4px">📷 사진 첨부<input type="file" accept="image/*" multiple data-att style="display:none"></label>' + (sel(m, '대상') !== '발주' && sel(m, '대상') !== 'A/S' ? '<button type="button" data-act="thread" title="이 샘플의 소통 기록 전체 · 회차 피드백 보내기" style="' + btnCss(false) + '">대화 전체</button>' : '') + '<button type="button" data-act="ok" style="' + btnCss(false) + '">확인만</button><button type="button" data-act="reply" style="' + btnCss(true) + '">답변 보내기</button></div></div>';
     }).join('');
     p.innerHTML = '<div style="display:flex;align-items:center;gap:8px"><b style="font-size:15px">J-PRO 고객 문의</b><span style="margin-left:auto"></span><button type="button" data-act="close" style="' + btnCss(false) + '">닫기</button></div>'
       + (state.pending ? '<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:rgba(241,90,36,.1)">가입 대기 ' + state.pending + '명 · <a href="' + ACCT_URL + '" target="_blank" rel="noopener">계정 DB에서 승인</a> (이니셜 넣고 상태를 "승인"으로)</div>' : '')
@@ -188,6 +188,12 @@
     if (act === 'close'){ closePanel(); return; }
     var row = b.closest('[data-id]');
     if (act === 'unatt'){ if (row){ var la = state.att[row.getAttribute('data-id')] || []; la.splice(+b.getAttribute('data-i'), 1); paintAtt(row.getAttribute('data-id')); } return; }
+    if (act === 'thread'){   // [2026-12-03] 샘플 소통 기록 전체 (💬 고객 피드백 창)
+      var tm = row && state.msgs.find(function(x){ return x.id === row.getAttribute('data-id'); });
+      if (tm && window.ekFeedbackByCode && window.ekFeedbackByCode(txt(tm, '대상번호'))) closePanel();
+      else { try { showToast('이 문의의 샘플을 플랫폼에서 찾지 못했습니다', 'var(--org)', 3000); } catch (_) {} }
+      return;
+    }
     if (act !== 'ok' && act !== 'reply') return;
     if (!row || state.busy) return;
     var m = state.msgs.find(function(x){ return x.id === row.getAttribute('data-id'); }); if (!m) return;
@@ -740,4 +746,240 @@
   setTimeout(paint, 13000);
   setInterval(function(){ if (!document.hidden && !st.open) paint(); else { var b = document.getElementById('jproQuoteBtn'); if (b) place(b); } }, 5000);
   window.jproQuoteNow = paint;
+})();
+
+/* 💬 고객 피드백 — 샘플 1건의 J-PRO 소통 기록 (DW 2026-12-03)
+ *  EK가 먼저 고객에게 샘플 피드백을 보내고(1차·2차·3차…), 고객 답과 함께 한 곳에서 본다.
+ *  저장 위치 = 💬 J-PRO 소통기록 DB (고객 문의·답변과 같은 곳) → 고객 J-PRO 샘플의 「소통 기록」에 바로 보임.
+ *    내용 첫머리 '[N차 피드백]' = 회차 표시. 사진은 여러 장(사진JSON). 작성=EK, 확인=체크(EK 글은 확인할 필요 없음)
+ *  보내면 이 샘플에 남아 있던 고객 문의(확인 안 함)도 확인 처리 — 답한 것이므로.
+ *  체크 시 각 줄을 🤝 고객 공유 체크리스트에도 추가(수정할 항목 현황). PC·모바일이 같은 코드(어댑터만 다름) */
+function __ekFeedback(A){
+  'use strict';
+  var MSG_DB = '7ca0d97e78b64790ba802b7e2c0544f5', MAX = 10;
+  var st = { s:null, code:'', ini:'', msgs:[], att:[], busy:false, loading:false };
+  function esc(x){ return String(x==null?'':x).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
+  function txt(p,k){ var v=p&&p.properties&&p.properties[k]; if(!v) return ''; return (v.title||v.rich_text||[]).map(function(x){return x.plain_text||'';}).join(''); }
+  function sel(p,k){ var v=p&&p.properties&&p.properties[k]; return (v&&v.select&&v.select.name)||''; }
+  function chk(p,k){ var v=p&&p.properties&&p.properties[k]; return !!(v&&v.checkbox); }
+  function rt(x){ return { rich_text:[{ text:{ content:String(x||'').slice(0,1900) } }] }; }
+  function rtLong(x){ x=String(x||''); var o=[]; for(var i=0;i<x.length&&o.length<90;i+=1900) o.push({text:{content:x.slice(i,i+1900)}}); return { rich_text:o.length?o:[{text:{content:''}}] }; }
+  function files(p){ try{ var a=JSON.parse(txt(p,'사진JSON')||'[]'); return Array.isArray(a)?a.filter(function(f){return f&&f.url;}):[]; }catch(_){ return []; } }
+  function isImg(f){ return /^image\//.test(f.type||'') || /\.(png|jpe?g|gif|webp|bmp|heic)(\?|$)/i.test(decodeURIComponent(String(f.url||''))); }
+  function codeOf(s){ return s && s._notionId ? 'S-' + String(s._notionId).replace(/-/g,'').slice(-6).toUpperCase() : ''; }
+  var RD = /^\s*\[(\d+)차 피드백\]\s*/;
+  function nextRound(){ var n=0; st.msgs.forEach(function(m){ if(sel(m,'작성')==='EK'){ var r=txt(m,'내용').match(RD); if(r) n=Math.max(n,+r[1]); } }); return n+1; }
+  function when(iso){ var d=new Date(iso); if(isNaN(d)) return ''; var p=function(n){return String(n).padStart(2,'0');}; return (d.getMonth()+1)+'/'+d.getDate()+' '+p(d.getHours())+':'+p(d.getMinutes()); }
+  function btn(pri){ return 'border:1px solid '+(pri?'#f15a24':'var(--bd,var(--bdr,#ccc))')+';background:'+(pri?'#f15a24':'transparent')+';color:'+(pri?'#fff':'inherit')+';border-radius:8px;padding:8px 14px;font-weight:600;cursor:pointer;font-size:13px;font-family:inherit'; }
+
+  function root(){ return document.getElementById('ekFbWrap'); }
+  function close(){ var r=root(); if(r) r.remove(); st.s=null; st.att=[]; document.removeEventListener('keydown', onKey); }
+  function onKey(e){ if(e.key==='Escape' && !document.querySelector('#ekFbZoom')) close(); }
+
+  async function open(sample){
+    var s = sample; if(!s) return;
+    close();
+    st.s = s; st.code = codeOf(s); st.ini = A.iniOf(s) || ''; st.msgs = []; st.att = [];
+    var w = document.createElement('div'); w.id = 'ekFbWrap';
+    w.style.cssText = 'position:fixed;inset:0;z-index:'+(A.z||9500)+';background:rgba(0,0,0,.45);display:flex;align-items:'+(A.mobile?'flex-end':'center')+';justify-content:center';
+    w.innerHTML = '<div id="ekFbBox" style="background:var(--s1,#fff);color:var(--t1,#111);width:'+(A.mobile?'100%':'min(720px,94vw)')+';max-height:'+(A.mobile?'92vh':'90vh')+';display:flex;flex-direction:column;border-radius:'+(A.mobile?'16px 16px 0 0':'14px')+';box-shadow:0 20px 50px rgba(0,0,0,.3);overflow:hidden;font-size:14px"></div>';
+    document.body.appendChild(w);
+    w.addEventListener('click', onClick); w.addEventListener('change', onChange); w.addEventListener('paste', onPaste);
+    w.addEventListener('dragover', function(e){ e.preventDefault(); }); w.addEventListener('drop', function(e){ e.preventDefault(); addAtt(e.dataTransfer && e.dataTransfer.files); });
+    document.addEventListener('keydown', onKey);
+    paint(); await load();
+  }
+  async function load(){
+    if(!st.code){ paint(); return; }
+    st.loading = true; paint();
+    try{
+      var r = await A.call('POST', '/databases/'+MSG_DB+'/query', { page_size:100, filter:{ property:'대상번호', rich_text:{ equals: st.code } }, sorts:[{ timestamp:'created_time', direction:'ascending' }] });
+      st.msgs = ((r && r.results) || []).filter(function(p){ return !p.archived && !p.in_trash; });
+    }catch(e){ A.toast('⚠ 소통 기록을 불러오지 못했습니다', 'err'); }
+    st.loading = false; paint(true);
+  }
+  function blocked(){
+    var s = st.s;
+    if(!s._notionId) return '아직 노션에 저장되지 않은 샘플입니다 — 먼저 저장해 주세요.';
+    if(s.noJpro) return '🔒 JPRO 비공개 샘플이라 고객이 볼 수 없습니다. 비공개를 풀어야 보낼 수 있어요.';
+    if(!st.ini) return '고객사 이니셜을 찾지 못했습니다 — 샘플의 담당자/업체를 고객사 목록의 이름으로 맞춰 주세요.';
+    return '';
+  }
+  function msgHtml(m){
+    var ek = sel(m,'작성')==='EK', t = txt(m,'내용'), fs = files(m), r = t.match(RD);
+    var body = esc(r ? t.replace(RD,'') : t);
+    var pics = fs.filter(isImg), oth = fs.filter(function(f){ return !isImg(f); });
+    return '<div style="display:flex;flex-direction:column;align-items:'+(ek?'flex-end':'flex-start')+';margin:8px 0">'
+      + '<div style="font-size:11px;color:#888;margin-bottom:3px">'+(ek?'EK':'고객 ('+esc(txt(m,'작성자')||txt(m,'이니셜'))+')')+' · '+esc(when(m.created_time))
+      +   (r?' · <b style="color:#f15a24">'+r[1]+'차 피드백</b>':'')+(!ek && !chk(m,'확인')?' · <span style="color:#c0392b;font-weight:700">확인 안 함</span>':'')+'</div>'
+      + '<div style="max-width:86%;padding:9px 12px;border-radius:12px;white-space:pre-wrap;word-break:break-word;line-height:1.5;'+(ek?'background:#fde7dc;border-top-right-radius:4px':'background:var(--s2,#f2f2f2);border-top-left-radius:4px')+'">'+(body||'<span style="color:#999">(사진)</span>')
+      +   (pics.length?'<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">'+pics.map(function(f){ return '<img src="'+esc(f.url)+'" data-zoom="'+esc(f.url)+'" alt="" loading="lazy" style="width:74px;height:74px;object-fit:cover;border-radius:8px;cursor:zoom-in;background:#fff">'; }).join('')+'</div>':'')
+      +   (oth.length?'<div style="margin-top:6px">'+oth.map(function(f){ return '<a href="'+esc(f.url)+'" target="_blank" rel="noopener">📎 '+esc(f.name||'파일')+'</a>'; }).join(' ')+'</div>':'')
+      + '</div></div>';
+  }
+  function attHtml(){
+    return st.att.map(function(f,i){
+      return '<span style="position:relative;display:inline-block"><img src="'+esc(f.url||f.local)+'" alt="" style="width:56px;height:56px;object-fit:cover;border-radius:8px;border:1px solid #ddd;'+(f.up?'opacity:.45':'')+'">'
+        + (f.up?'<span style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:10px;font-weight:700">올리는 중</span>'
+               :'<button type="button" data-act="unatt" data-i="'+i+'" style="position:absolute;top:-6px;right:-6px;width:20px;height:20px;border-radius:50%;border:0;background:#333;color:#fff;font-size:12px;line-height:20px;padding:0;cursor:pointer">×</button>')+'</span>';
+    }).join('');
+  }
+  function paint(scroll){
+    var box = document.getElementById('ekFbBox'); if(!box) return;
+    var s = st.s, why = blocked(), keepTxt = (document.getElementById('ekFbText')||{}).value || '';
+    var keepRound = document.getElementById('ekFbRound') ? document.getElementById('ekFbRound').checked : true;
+    var keepShare = document.getElementById('ekFbShare') ? document.getElementById('ekFbShare').checked : false;
+    var ekN = st.msgs.filter(function(m){ return sel(m,'작성')==='EK' && RD.test(txt(m,'내용')); }).length;
+    box.innerHTML =
+      '<div style="padding:12px 16px;border-bottom:1px solid var(--bd,var(--bdr,#eee));display:flex;align-items:center;gap:8px">'
+      + '<div style="flex:1;min-width:0"><div style="font-weight:700;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">💬 고객 피드백 — '+esc(s.name||'')+'</div>'
+      + '<div style="font-size:12px;color:#888">'+esc(s.manager||'')+(st.code?' · <span style="font-family:monospace">'+st.code+'</span>':'')+' · 피드백 '+ekN+'회 · 고객 J-PRO 「소통 기록」에 그대로 보입니다</div></div>'
+      + '<button type="button" data-act="close" style="'+btn(false)+'">닫기</button></div>'
+      + '<div id="ekFbList" style="flex:1;overflow:auto;padding:6px 16px;min-height:140px">'
+      +   (st.loading ? '<div style="padding:30px;text-align:center;color:#888">불러오는 중…</div>'
+          : st.msgs.length ? st.msgs.map(msgHtml).join('') : '<div style="padding:30px 10px;text-align:center;color:#888">아직 소통 기록이 없습니다.<br>아래에 첫 피드백을 적어 보내 주세요.</div>')
+      + '</div>'
+      + '<div style="border-top:1px solid var(--bd,var(--bdr,#eee));padding:10px 16px 14px;background:var(--s2,#fafafa)">'
+      + (why ? '<div style="padding:10px;border-radius:8px;background:#fff3cd;color:#7a5b00;font-size:13px">'+esc(why)+'</div>'
+        : '<textarea id="ekFbText" rows="'+(A.mobile?3:4)+'" placeholder="고객에게 보낼 피드백 — 수정할 곳·확인할 점을 줄마다 적어 주세요. 사진은 붙여넣기·끌어다 놓기도 됩니다" style="width:100%;box-sizing:border-box;border:1px solid var(--bd,var(--bdr,#ccc));border-radius:8px;padding:8px 10px;font:inherit;font-size:'+(A.mobile?16:14)+'px;background:var(--s1,#fff);color:inherit;resize:vertical">'+esc(keepTxt)+'</textarea>'
+          + '<div id="ekFbAtt" style="display:flex;flex-wrap:wrap;gap:8px;margin:6px 0">'+attHtml()+'</div>'
+          + '<div style="display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center;font-size:12.5px;color:var(--t2,#555)">'
+          +   '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="ekFbRound" '+(keepRound?'checked':'')+'> 회차 표시 <b>['+nextRound()+'차 피드백]</b></label>'
+          +   '<label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="각 줄이 샘플의 고객 공유 체크리스트 항목이 됩니다"><input type="checkbox" id="ekFbShare" '+(keepShare?'checked':'')+'> 각 줄을 공유 체크리스트에도 추가</label>'
+          + '</div>'
+          + '<div style="display:flex;gap:8px;align-items:center;margin-top:8px"><label style="'+btn(false)+';display:inline-flex;align-items:center;gap:4px">📷 사진 <input type="file" accept="image/*" multiple data-att style="display:none"></label>'
+          +   '<span style="font-size:11.5px;color:#999">'+st.att.length+'/'+MAX+'장</span><span style="margin-left:auto"></span><button type="button" data-act="send" id="ekFbSend" style="'+btn(true)+'">피드백 보내기</button></div>')
+      + '</div>';
+    if(scroll !== false){ var l=document.getElementById('ekFbList'); if(l) l.scrollTop = l.scrollHeight; }
+  }
+  function paintAtt(){ var e=document.getElementById('ekFbAtt'); if(e) e.innerHTML = attHtml(); }
+  async function addAtt(list){
+    var fs = Array.prototype.filter.call(list||[], function(f){ return f && /^image\//.test(f.type||''); });
+    if(!fs.length || blocked()) return;
+    if(st.att.length + fs.length > MAX){ A.toast('사진은 한 번에 '+MAX+'장까지 보낼 수 있습니다','warn'); fs = fs.slice(0, Math.max(0, MAX - st.att.length)); }
+    await Promise.all(fs.map(async function(file){
+      var it = { name: file.name || ('사진_'+Date.now()+'.jpg'), type: file.type||'image/jpeg', up:true, local: URL.createObjectURL(file) };
+      st.att.push(it); paintAtt();
+      var url = ''; try{ url = await A.upload(file); }catch(_){}
+      if(url){ it.url = url; it.up = false; } else { var k=st.att.indexOf(it); if(k>=0) st.att.splice(k,1); A.toast('⚠ 사진을 올리지 못했습니다: '+it.name,'err'); }
+      try{ URL.revokeObjectURL(it.local); }catch(_){} delete it.local; paintAtt();
+    }));
+  }
+  function onChange(e){ var t=e.target; if(t && t.matches && t.matches('input[data-att]')){ var f=Array.prototype.slice.call(t.files||[]); t.value=''; addAtt(f); } }
+  function onPaste(e){
+    var items=(e.clipboardData&&e.clipboardData.items)||[], fs=[];
+    for(var i=0;i<items.length;i++){ if(items[i].kind==='file' && /^image\//.test(items[i].type)){ var f=items[i].getAsFile(); if(f) fs.push(f); } }
+    if(fs.length){ e.preventDefault(); addAtt(fs); }
+  }
+  function zoom(url){
+    var o=document.createElement('div'); o.id='ekFbZoom';
+    o.style.cssText='position:fixed;inset:0;z-index:'+((A.z||9500)+10)+';background:rgba(0,0,0,.88);display:flex;align-items:center;justify-content:center;padding:14px;box-sizing:border-box;cursor:zoom-out';
+    o.innerHTML='<img src="'+esc(url)+'" alt="" style="max-width:100%;max-height:100%;object-fit:contain;border-radius:8px;background:#fff">';
+    o.addEventListener('click', function(){ o.remove(); }); document.body.appendChild(o);
+  }
+  async function onClick(e){
+    if(e.target.id === 'ekFbWrap'){ if(!(document.getElementById('ekFbText')||{}).value && !st.att.length) close(); return; }
+    var z=e.target.closest('img[data-zoom]'); if(z){ zoom(z.getAttribute('data-zoom')); return; }
+    var b=e.target.closest('button[data-act]'); if(!b) return;
+    var act=b.getAttribute('data-act');
+    if(act==='close'){ close(); return; }
+    if(act==='unatt'){ st.att.splice(+b.getAttribute('data-i'),1); paintAtt(); return; }
+    if(act==='send') send(b);
+  }
+  async function send(b){
+    if(st.busy || blocked()) return;
+    var ta=document.getElementById('ekFbText'), body=(ta&&ta.value||'').trim();
+    if(st.att.some(function(f){return f.up;})){ A.toast('사진을 올리는 중입니다 — 잠시 후 다시 눌러 주세요','warn'); return; }
+    var pics = st.att.filter(function(f){return f.url;}).map(function(f){ return { name:f.name, url:f.url, type:f.type }; });
+    if(!body && !pics.length){ if(ta) ta.focus(); return; }
+    var round = document.getElementById('ekFbRound').checked, share = document.getElementById('ekFbShare').checked;
+    var n = nextRound(), text = (round ? '['+n+'차 피드백] ' : '') + (body || ('사진 '+pics.length+'장'));
+    st.busy = true; b.disabled = true; b.textContent = '보내는 중…';
+    try{
+      var r = await A.create({ '내용':{ title:[{ text:{ content:text.slice(0,1900) } }] }, '이니셜':rt(st.ini), '대상':{ select:{ name:'샘플' } }, '대상번호':rt(st.code),
+        '작성':{ select:{ name:'EK' } }, '작성자':rt('EK'), '확인':{ checkbox:true }, '사진JSON':rtLong(pics.length?JSON.stringify(pics):'') });
+      if(!r || !r.id) throw new Error('피드백을 저장하지 못했습니다');
+      // 이 샘플에 남은 고객 문의(확인 안 함) → 답했으니 확인 처리
+      var open_ = st.msgs.filter(function(m){ return sel(m,'작성')!=='EK' && !chk(m,'확인'); });
+      for(var i=0;i<open_.length;i++){ try{ await A.call('PATCH','/pages/'+open_[i].id,{ properties:{ '확인':{ checkbox:true } } }); }catch(_){} }
+      var note = '';
+      if(share && body){
+        var lines = body.split('\n').map(function(x){ return x.replace(/^\s*[-•·*\d.)]+\s*/,'').trim(); }).filter(Boolean);
+        if(lines.length){ try{ note = (await A.addShare(st.s, lines)) || ''; }catch(err){ A.toast('⚠ 체크리스트 추가 실패: '+(err&&err.message||''),'err'); } }
+      }
+      if(ta) ta.value = ''; st.att = [];
+      A.toast('✓ '+(round?n+'차 ':'')+'피드백을 보냈습니다 — 고객 J-PRO 소통 기록에 보입니다'+(note?' · '+note:''), note?'warn':'ok');
+      try{ A.afterSend && A.afterSend(st.s); }catch(_){}
+      await load();
+    }catch(err){
+      A.toast('⚠ '+((err&&err.message)||'보내지 못했습니다'),'err');
+      b.disabled=false; b.textContent='피드백 보내기';
+    }finally{ st.busy=false; }
+  }
+  return { open: open, close: close, codeOf: codeOf };
+}
+
+/* ── 💬 고객 피드백 (PC) — DW 2026-12-03 ─────────────────────────
+ *  샘플 의뢰서 창 제목 옆 「💬 고객 피드백」 · J-PRO 문의 패널의 「대화 전체」에서 연다.
+ *  공통 코드 __ekFeedback(위) + PC 어댑터. 체크리스트 추가는 의뢰서 창이 열려 있으면 그 창에(저장 시 반영), 아니면 바로 저장. */
+(function(){
+  'use strict';
+  var MSG_DB = '7ca0d97e78b64790ba802b7e2c0544f5';
+  function toast(m, k){ try { showToast(m, k === 'err' ? 'var(--red)' : k === 'warn' ? 'var(--org)' : 'var(--grn)', k === 'err' ? 5000 : 3500); } catch (_) {} }
+  function iniOf(s){
+    var m = String((s && s.manager) || '').trim(); if (!m) return '';
+    var cl = null; try { cl = (typeof findClientByVendor === 'function') ? findClientByVendor(m) : null; } catch (_) {}
+    if (!cl){ try { cl = (clients || []).find(function(c){ return c && (String(c.initials || '').trim().toUpperCase() === m.toUpperCase() || String(c.name || '').trim() === m); }); } catch (_) {} }
+    var ini = cl ? String(cl.initials || '').trim().toUpperCase() : '';
+    if (!ini && /^[A-Za-z0-9]{2,4}$/.test(m)) ini = m.toUpperCase();
+    return ini;
+  }
+  var FB = __ekFeedback({
+    z: 9500, mobile: false,
+    call: function(m, p, b){ return notionCall(m, p, b, { bypassCircuit: true }); },
+    create: function(props){ return nCreate(MSG_DB, props); },
+    upload: async function(f){ var r = await uploadFileToR2(f); return r && r.publicUrl || ''; },
+    toast: toast, iniOf: iniOf,
+    addShare: async function(s, lines){
+      var at = (typeof toLocalDateStr === 'function') ? toLocalDateStr(new Date()) : new Date().toISOString().slice(0, 10);
+      var add = lines.map(function(t){ return { text: t, checked: false, by: 'ek', at: at, isNew: false }; });
+      var modal = document.getElementById('mSmp'), sid = document.getElementById('s_id');
+      if (modal && modal.classList.contains('open') && sid && String(sid.value) === String(s.id) && typeof smpShareBuf !== 'undefined'){
+        add.forEach(function(n){ if (!smpShareBuf.some(function(x){ return x.text === n.text; })) smpShareBuf.push(n); });
+        try { renderSmpShare(); } catch (_) {} try { _markModalDirty('mSmp'); } catch (_) {}
+        return '체크리스트 ' + add.length + '줄은 의뢰서 「저장」을 눌러야 고객 화면에 반영됩니다';
+      }
+      s.shareNotes = Array.isArray(s.shareNotes) ? s.shareNotes : [];
+      add.forEach(function(n){ if (!s.shareNotes.some(function(x){ return x && x.text === n.text; })) s.shareNotes.push(n); });
+      try { debouncedSync('sample', s, true); } catch (e) { try { realtimePublish('sample', s); } catch (_) {} }
+      try { save(); } catch (_) {}
+    },
+    afterSend: function(){ try { if (window.jproSyncNow) window.jproSyncNow(); } catch (_) {} }
+  });
+  window.ekFeedbackOpen = function(id){
+    var s = null; try { s = (samples || []).find(function(x){ return String(x.id) === String(id) || x._notionId === id; }); } catch (_) {}
+    if (!s){ toast('샘플을 찾지 못했습니다 — 먼저 저장해 주세요', 'warn'); return; }
+    FB.open(s);
+  };
+  window.ekFeedbackByCode = function(code){
+    code = String(code || '').split('-').pop().replace(/[^0-9a-z]/gi, '').toUpperCase(); if (code.length < 4) return false;
+    var s = null; try { s = (samples || []).find(function(x){ return x && String(x._notionId || '').replace(/-/g, '').toUpperCase().slice(-code.length) === code; }); } catch (_) {}
+    if (s){ FB.open(s); return true; } return false;
+  };
+  // 샘플 의뢰서 창 제목 옆 버튼 (새 샘플·저장 전엔 숨김)
+  function inject(){
+    var t = document.getElementById('mSmp_t'), sid = document.getElementById('s_id'); if (!t || !sid) return;
+    var b = document.getElementById('ekFbBtnPC');
+    if (!b){
+      b = document.createElement('button'); b.id = 'ekFbBtnPC'; b.type = 'button';
+      b.title = '고객 J-PRO 소통 기록에 피드백 보내기 (1차·2차…), 고객 답 보기';
+      b.style.cssText = 'margin-left:10px;border:1px solid #f15a24;background:#fff4ef;color:#c2410c;border-radius:999px;padding:3px 12px;font-size:12px;font-weight:700;cursor:pointer;vertical-align:middle';
+      b.textContent = '💬 고객 피드백';
+      b.addEventListener('click', function(e){ e.stopPropagation(); window.ekFeedbackOpen(sid.value); });
+      t.appendChild(b);
+    }
+    var s = null; try { s = sid.value ? (samples || []).find(function(x){ return String(x.id) === String(sid.value); }) : null; } catch (_) {}
+    b.style.display = (s && s._notionId) ? '' : 'none';
+  }
+  setInterval(function(){ var m = document.getElementById('mSmp'); if (m && m.classList.contains('open')) inject(); }, 800);
 })();
