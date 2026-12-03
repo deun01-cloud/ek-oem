@@ -437,6 +437,7 @@ a{color:inherit;text-decoration:none}
     <div class="card-h"><div class="card-h-t">발주서</div></div>
     <div id="ordList"></div>
   </div>
+  <button class="fab" onclick="openOrdAdd()" title="발주 등록">+</button>
 </div>
 
 <!-- 페이지: 샘플 -->
@@ -445,6 +446,7 @@ a{color:inherit;text-decoration:none}
   <div class="fbar">
     <button data-st="req" onclick="setSmpFilter('req')">의뢰</button>
     <button class="active" data-st="active" onclick="setSmpFilter('active')">진행중</button>
+    <button data-st="unord" onclick="setSmpFilter('unord')" title="2026-11-26 이후 완료된 샘플 중 아직 발주로 이어지지 않은 것 (PC와 같은 기준)">미발주</button>
     <button data-st="done" onclick="setSmpFilter('done')">완료</button>
     <button data-st="cancel" onclick="setSmpFilter('cancel')">취소</button>
     <button data-st="all" onclick="setSmpFilter('all')">전체</button>
@@ -523,6 +525,7 @@ a{color:inherit;text-decoration:none}
     <button onclick="openMoreSub('as')"><span class="lico">🔧</span>AS</button>
     <button onclick="goInvoicesTab()"><span class="lico">🧾</span>거래명세서</button>
     <button onclick="openCommerceFull()"><span class="lico">🛍</span>브랜드커머스</button>
+    <button onclick="mOpenQuoteReqTab()" style="position:relative"><span class="lico">💰</span>견적 요청<span id="moreQuoteCnt" style="position:absolute;top:6px;right:8px;background:#b7791f;color:#fff;border-radius:999px;padding:0 6px;font-size:10.5px;font-weight:700;line-height:17px"></span></button>
   </div>
   <div class="more-back" id="moreBack">
     <button onclick="closeMoreSub()">← 더보기</button>
@@ -1553,6 +1556,7 @@ function _showPcTab(tab){
 function _hidePcTab(){
   var wrap=document.getElementById('pcFrameWrap'); if(wrap) wrap.style.display='none';
   var hint=document.getElementById('pcHint'); if(hint) hint.style.display='none';
+  try{ if(window.mQuoteReqPaint) window.mQuoteReqPaint(); }catch(e){}
 }
 // 폭 맞춤 ↔ 원본 폭(1024px, 좌우 스크롤) 토글
 function togglePcFit(){
@@ -1811,6 +1815,10 @@ function mapNotionSample(row){
     unitPrice:np.number(p['샘플단가']),
     devCost: np.number(p['개발비']),
     factoryNotice: np.text(p['주의사항']),
+    sourceDoc: (function(){ try{ const a=JSON.parse(np.text(p['작업지시서JSON'])||'[]'); return Array.isArray(a)?a:[]; }catch(e){ return []; } })(),   // J-PRO 견적 요청 첨부(사진 외 파일) — PC와 같은 칸
+    noJpro:  np.check(p['JPRO비공개']),
+    star:    np.check(p['문제표시']),
+    factory: np.text(p['공장']),
     _productId: (function(){ const v=np.text(p['제품DB연결']); const n=parseInt(v,10); return Number.isFinite(n)&&n>0?n:null; })(),
     createdAt: row.created_time||new Date().toISOString()
   };
@@ -1872,6 +1880,10 @@ function mapNotionOrder(row){
     ship:    np.date(p['요청출고일']),
     factShip:np.date(p['공장출고일']),
     factoryNotice: np.text(p['공장주의사항']) || '',
+    star:    np.check(p['문제표시']),
+    factory: np.text(p['공장']),
+    completedAt: np.date(p['출고완료일']) || '',
+    prepaidAmount: np.number(p['받은선금']) || 0,
     status:  np.select(p['상태']) || '진행중',
     createdAt: row.created_time || new Date().toISOString()
   };
@@ -3504,7 +3516,7 @@ function renderOrdList(){
     return (o.vendor||'').toLowerCase().includes(q) || (o.no||'').toLowerCase().includes(q) || (o.rows||[]).some(r=>(r.name||'').toLowerCase().includes(q));
   });
   // 📌 PC와 같은 기본 정렬: 요청출고일 빠른 고객사부터, 같은 고객사끼리 묶음
-  const groups = _groupByVendor(_sortByDateAsc(list, o=>o.ship), o=>o.vendor);
+  const groups = _groupByVendor(_starFirst(_sortByDateAsc(list, o=>o.ship)), o=>o.vendor);
   { const _c=document.getElementById('ordCnt'); if(_c) _c.textContent = list.length; }
   const el = document.getElementById('ordList');
   if(!list.length){
@@ -3521,7 +3533,7 @@ function renderOrdList(){
     const moreRows = (o.rows||[]).length>3 ? `<span class="item" style="background:transparent;border:none">+${(o.rows||[]).length-3}</span>` : '';
     return `<div class="list-item" onclick="showOrdDetail('${String(o.id).replace(/'/g,"\\'")}')">
       <div class="li-h">
-        <span class="li-vendor">${escapeHtml(o.no||'-')}</span>
+        <span class="li-vendor">${o.star?'<span title="문제 발주" style="margin-right:3px">⭐</span>':''}${escapeHtml(o.no||'-')}</span>
         ${ddHtml}
         <span class="li-status ${stCls}">${_ordStLabel(st)}</span>
       </div>
@@ -3549,8 +3561,43 @@ function setSmpCliFilter(c){
   renderSmpList();
 }
 
+// [2026-12-03] PC와 같은 규칙 — J-PRO 견적 요청(메모 'J-PRO(견적)', 상태 의뢰)은 샘플 의뢰가 아님 → 샘플 목록·칩에서 제외, 💰 버튼에서 처리
+function isJproQuoteReq(s){ const st=String((s&&s.status)||'의뢰').trim(); return !!s && /J-PRO\(견적\)/.test(String(s.desc||'')) && st==='의뢰'; }
+// 📦 미발주 (PC isSmpUnordered와 같은 기준, DW 2026-11-26): 2026-11-26 이후 완료 · 자사 브랜드(VV·VC·RH) 제외 · 발주 연결(smpIds/품번/같은 고객사·품명) 없음
+const M_SMP_UNORDERED_FROM='2026-11-26', M_OWN_BRAND=['VV','VC','RH'];
+function _mSmpStampDone(s, oldSt){   // 완료로 바꾼 날 = doneAt (PC _smpStampDone과 같음)
+  if(!s) return;
+  const d=x=>{ x=String(x||'').trim(); return x==='완료'?'확정':x; };
+  if(d(s.status)==='확정' && d(oldSt)!=='확정') s.doneAt=todayStr();
+  else if(d(s.status)!=='확정' && s.doneAt) s.doneAt='';
+}
+function _mSmpOrderedIndex(){
+  const ids=new Set(), codes=new Set(), names=new Set();
+  (orders||[]).forEach(o=>{
+    if(!o || String(o.status||'').indexOf('취소')>=0) return;
+    (o.smpIds||[]).forEach(id=>ids.add(String(id)));
+    const vk=_vendorGrpKey(o.vendor);
+    (o.rows||[]).forEach(r=>{ if(!r) return; const c=String(r.itemCode||'').trim().toUpperCase(); if(c) codes.add(c); const n=String(r.name||'').trim(); if(n) names.add(vk+'|'+n); });
+  });
+  return {ids, codes, names};
+}
+function _mIsSmpUnordered(s, idx){
+  const st=String((s&&s.status)||'').trim();
+  if(!s || (st!=='확정' && st!=='완료')) return false;
+  const f=String(s.factShip||'').slice(0,10);
+  const d=s.doneAt ? String(s.doneAt).slice(0,10) : ((f && f<=todayStr()) ? f : '');
+  if(!d || d<M_SMP_UNORDERED_FROM) return false;
+  if(M_OWN_BRAND.includes(getInitial(s.manager||''))) return false;
+  if(idx.ids.has(String(s.id))) return false;
+  if([s.itemNo,s.itemCode].some(x=>{ const c=String(x||'').trim().toUpperCase(); return c && idx.codes.has(c); })) return false;
+  if(idx.names.has(_vendorGrpKey(s.manager)+'|'+String(s.name||'').trim())) return false;
+  return true;
+}
+// ⭐ 문제 표시(PC '문제표시')가 있는 건을 맨 위로 — 같은 고객사 묶음 안에서도 먼저
+function _starFirst(list){ return list.map((x,i)=>[x,i]).sort((a,b)=>((b[0]&&b[0].star?1:0)-(a[0]&&a[0].star?1:0))||(a[1]-b[1])).map(a=>a[0]); }
 function _getSmpAfterStatusFilter(){
-  let list = samples.slice();
+  let list = samples.filter(s=>!isJproQuoteReq(s));
+  if(_smpFilter==='unord'){ const idx=_mSmpOrderedIndex(); return list.filter(s=>_mIsSmpUnordered(s, idx)); }
   // PC 샘플 탭과 같은 구분: 의뢰 / 진행중(제작중, 옛 수정중 포함) / 완료(확정·완료) / 취소 (2026-10-24)
   const st = s => String(s.status||'의뢰').trim();
   if(_smpFilter==='req')         list = list.filter(s=>st(s)==='의뢰');
@@ -3601,7 +3648,7 @@ function renderSmpList(){
   }
   if(q) list = list.filter(s=>(s.name||'').toLowerCase().includes(q) || _smpCode(s).toLowerCase().includes(q));
   // 📌 PC와 같은 기본 정렬: 납기 빠른 고객사부터, 같은 고객사끼리 묶음
-  const groups = _groupByVendor(_sortByDateAsc(list, s=>s.due), s=>s.manager);
+  const groups = _groupByVendor(_starFirst(_sortByDateAsc(list, s=>s.due)), s=>s.manager);
   { const _c=document.getElementById('smpCnt'); if(_c) _c.textContent = list.length; }
   const el = document.getElementById('smpList');
   if(!list.length){
@@ -3621,7 +3668,7 @@ function renderSmpList(){
     return `<div class="list-item" onclick="showSmpDetail('${String(s.id).replace(/'/g,"\\'")}')">
      <div class="li-tw">${thumbHtml}<div class="li-body">
       <div class="li-h">
-        <span class="li-vendor">${escapeHtml(s.name||'(이름없음)')}</span>
+        <span class="li-vendor">${s.star?'<span title="문제 제품" style="margin-right:3px">⭐</span>':''}${escapeHtml(s.name||'(이름없음)')}</span>
         ${ddHtml}
         <span class="li-status ${stCls}">${st}</span>
       </div>
@@ -3633,6 +3680,7 @@ function renderSmpList(){
      </div></div>
     </div>`;
   }).join('')).join('');
+  try{ if(window.mQuoteReqPaint) window.mQuoteReqPaint(); }catch(e){}
 }
 
 // ──── 입출고 리스트 ────
@@ -5317,6 +5365,7 @@ function openOrdEdit(ordId){
       <label>공장 주의사항</label>
       <textarea id="ord_factoryNotice" placeholder="(선택)">${escapeHtml(o.factoryNotice||'')}</textarea>
     </div>
+    <label style="display:flex;align-items:center;gap:6px;margin:-4px 0 12px;font-size:13px;color:var(--t2)"><input type="checkbox" id="ord_star" ${o.star?'checked':''} style="width:18px;height:18px;margin:0"> ⭐ 문제 발주 (목록 맨 위)</label>
 
     <div onclick="openOrdFactoryPreviewMobile(${ordId})" style="margin:10px 0;padding:12px 14px;background:var(--gold-bg);border:1.5px solid var(--gold-line);border-radius:7px;cursor:pointer;display:flex;align-items:center;gap:10px">
       <div style="font-size:22px;flex-shrink:0">📋</div>
@@ -5686,6 +5735,7 @@ async function saveOrdEdit(ordId){
     date: document.getElementById('ord_date').value,
     memo: document.getElementById('ord_memo').value.trim(),
     factoryNotice: document.getElementById('ord_factoryNotice').value.trim(),
+    star: !!(document.getElementById('ord_star')||{}).checked,
     rows: window._ordEditRows || o.rows
   };
 
@@ -5696,7 +5746,8 @@ async function saveOrdEdit(ordId){
         "상태":{select:{name:updated.status}},
         "메모":{rich_text:[{text:{content:updated.memo||''}}]},
         "공장주의사항":{rich_text:[{text:{content:updated.factoryNotice||''}}]},
-        "품목상세JSON":{rich_text: chunkRichText(JSON.stringify(updated.rows||[]))}
+        "품목상세JSON":{rich_text: chunkRichText(JSON.stringify(updated.rows||[]))},
+        "문제표시":{checkbox:!!updated.star}
       };
       if(updated.ship) props["요청출고일"] = {date:{start:updated.ship}};
       if(updated.factShip) props["공장출고일"] = {date:{start:updated.factShip}};
@@ -5716,6 +5767,285 @@ async function saveOrdEdit(ordId){
   closeModal();
   renderOrdList();
   renderDash();
+}
+
+// ════════════════════════════════════════════
+// ➕ 모바일 발주 등록 (DW 2026-12-03) — PC 발주서 등록(saveOrd)과 같은 규칙
+//   · 노션-우선: 노션 발주서 DB 생성 성공 후에만 목록에 추가 (실패하면 창 유지)
+//   · 발주번호 빈칸이면 자동 = 고객사 이니셜 + MMDD (같은 날 같은 고객사면 -2, -3)
+//   · 납기일 빈칸이면 발주일 + 23일 (PC ORDER_SHIP_LEAD_DAYS)
+//   · 품목은 제품DB·완료 샘플에서 검색해 넣거나 직접 입력. 샘플에서 넣으면 smpIds로 연결(미발주 판정)
+//   · 저장 후 실시간 서버 발행은 파일 끝 래퍼(NAMES의 saveOrdNew)가 처리
+// ════════════════════════════════════════════
+const M_ORDER_SHIP_LEAD_DAYS = 23;
+let _ordNewBusy = false;
+function _mAddDays(ds, n){
+  const d = new Date(String(ds||'') + 'T00:00:00'); if(isNaN(d.getTime())) return '';
+  d.setDate(d.getDate() + n); return toLocalDateStr(d);
+}
+function _mGenOrderNo(vendor, dateStr){
+  const nm = String(vendor||'').trim();
+  const cl = (clients||[]).find(c => c && (String(c.name||'').trim() === nm || String(c.initials||'').trim().toUpperCase() === nm.toUpperCase()));
+  let init = (cl && cl.initials) ? String(cl.initials).trim().toUpperCase().slice(0,2) : '';
+  if(!init){ init = getInitial(nm); if(!init || init === '?') init = 'XX'; }
+  const d = dateStr ? new Date(dateStr + 'T00:00:00') : new Date();
+  if(isNaN(d.getTime())) return init + 'XXXX';
+  const base = init + String(d.getMonth()+1).padStart(2,'0') + String(d.getDate()).padStart(2,'0');
+  const n = (orders||[]).filter(o => o && o.no && (o.no === base || String(o.no).startsWith(base + '-'))).length;
+  return n ? base + '-' + (n + 1) : base;
+}
+function _ordNewImgOf(x){
+  const f = (x && x.imgs || [])[0]; const u = f ? (typeof f === 'string' ? f : f.url) : '';
+  return /^https?:/.test(u||'') ? u : '';
+}
+function openOrdAdd(){
+  window._ordNewRows = [];
+  _ekBaseSet('order', null);
+  const today = todayStr();
+  const cliOpts = (clients||[]).filter(c => c && c.name).map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.initials||'')}</option>`).join('');
+  const facOpts = [...new Set((orders||[]).map(o => String(o.factory||'').trim()).filter(Boolean))].map(f => `<option value="${escapeHtml(f)}"></option>`).join('');
+  const body = `
+    <div class="form-r">
+      <label>고객사<span class="req">*</span></label>
+      <input type="text" id="on_vendor" list="on_vendorList" placeholder="고객사 선택 또는 입력" autocomplete="off" oninput="_ordNewNoHint()">
+      <datalist id="on_vendorList">${cliOpts}</datalist>
+    </div>
+    <div class="form-r-2">
+      <div class="form-r" style="margin:0"><label>발주일<span class="req">*</span></label>
+        <input type="date" id="on_date" value="${today}" oninput="_ordNewDateChanged()">
+      </div>
+      <div class="form-r" style="margin:0"><label>납기일</label>
+        <input type="date" id="on_ship" value="${_mAddDays(today, M_ORDER_SHIP_LEAD_DAYS)}" oninput="this.dataset.touched='1'">
+      </div>
+    </div>
+    <div class="form-r-2">
+      <div class="form-r" style="margin:0"><label>공장</label>
+        <input type="text" id="on_factory" list="on_facList" placeholder="(선택)" autocomplete="off">
+        <datalist id="on_facList">${facOpts}</datalist>
+      </div>
+      <div class="form-r" style="margin:0"><label>공장 출고일</label>
+        <input type="date" id="on_factShip">
+      </div>
+    </div>
+    <div class="form-r">
+      <label>발주번호 <span style="font-weight:400" id="on_noHint">(빈칸이면 자동)</span></label>
+      <input type="text" id="on_no" placeholder="자동: 이니셜+MMDD" style="font-family:monospace" autocomplete="off">
+    </div>
+    <div class="form-r">
+      <label>품목<span class="req">*</span> <span id="on_rowCnt" style="font-weight:400"></span></label>
+      <div style="position:relative">
+        <input type="text" id="on_search" placeholder="🔍 제품DB·샘플에서 품명·품번 검색" autocomplete="off" oninput="_ordNewSearch()" onfocus="_ordNewSearch()">
+        <div id="on_results" style="display:none;margin-top:4px;max-height:44vh;overflow-y:auto;border:1px solid var(--bdr);border-radius:8px;background:var(--s1)"></div>
+      </div>
+      <button type="button" onclick="_ordNewAddBlank()" style="margin-top:6px;width:100%;padding:10px;border:1px dashed var(--gold-line);border-radius:8px;background:var(--gold-bg);color:var(--gold-lt);font-weight:600;font-size:13px;font-family:inherit">＋ 직접 입력</button>
+      <div id="on_rows" style="margin-top:8px"></div>
+    </div>
+    <div class="form-r">
+      <label>메모</label>
+      <textarea id="on_memo" placeholder="(선택) 한 줄에 하나씩 — PC 메모 체크리스트로 들어갑니다"></textarea>
+    </div>
+    <div class="form-r">
+      <label>공장 주의사항</label>
+      <textarea id="on_factoryNotice" placeholder="(선택)"></textarea>
+    </div>
+    <div class="spacer"></div>
+    <button class="btn-primary" id="on_save" onclick="saveOrdNew()">발주 등록</button>
+  `;
+  openModal('📋 발주 등록', body);
+  _ordNewRenderRows();
+}
+function _ordNewDateChanged(){
+  const d = document.getElementById('on_date'), s = document.getElementById('on_ship');
+  if(d && s && !s.dataset.touched) s.value = _mAddDays(d.value, M_ORDER_SHIP_LEAD_DAYS);
+  _ordNewNoHint();
+}
+function _ordNewNoHint(){
+  const h = document.getElementById('on_noHint'), v = document.getElementById('on_vendor'), d = document.getElementById('on_date');
+  if(!h) return;
+  const vn = v ? v.value.trim() : '';
+  h.textContent = vn ? '(빈칸이면 ' + _mGenOrderNo(vn, d && d.value) + ')' : '(빈칸이면 자동)';
+  _ordNewSearch(true);
+}
+function _ordNewSearch(quiet){
+  const box = document.getElementById('on_results'), inp = document.getElementById('on_search');
+  if(!box || !inp) return;
+  const q = inp.value.trim().toLowerCase();
+  if(!q){ box.style.display = 'none'; box.innerHTML = ''; return; }
+  if(quiet && box.style.display === 'none') return;
+  const vk = getInitial((document.getElementById('on_vendor')||{}).value || '');
+  const hit = s => String(s||'').toLowerCase().includes(q);
+  const prods = (productDB||[]).filter(p => p && (hit(p.name) || hit(p.code)));
+  const smps = (samples||[]).filter(s => s && !isJproQuoteReq(s) && s.status !== '취소' && (hit(s.name) || hit(_smpCode(s))));
+  // 선택한 고객사 것이 먼저
+  const mine = (x, v) => (vk && getInitial(v||'') === vk) ? 0 : 1;
+  prods.sort((a,b) => mine(a, a.vendor) - mine(b, b.vendor) || String(a.name||'').localeCompare(String(b.name||''), 'ko'));
+  smps.sort((a,b) => mine(a, a.manager) - mine(b, b.manager) || String(b.due||'').localeCompare(String(a.due||'')));
+  window._ordNewPool = prods.slice(0, 20).map(p => ({k:'p', x:p})).concat(smps.slice(0, 12).map(s => ({k:'s', x:s})));
+  box.style.display = 'block';
+  if(!window._ordNewPool.length){ box.innerHTML = '<div style="padding:16px;text-align:center;color:var(--t3);font-size:12px">검색 결과가 없습니다 — 「직접 입력」으로 넣으세요</div>'; return; }
+  box.innerHTML = window._ordNewPool.map((it, i) => {
+    const x = it.x, img = _ordNewImgOf(x), isP = it.k === 'p';
+    const code = isP ? (x.code||'') : _smpCode(x), who = isP ? (x.vendor||'') : (x.manager||'');
+    const sub = [isP ? '제품DB' : '샘플 · ' + (x.status||'의뢰'), code, who, [x.mat, x.plating].filter(Boolean).join(' ')].filter(Boolean).join(' · ');
+    const pr = isP ? (+x.price||0) : (+x.unitPrice||0);
+    return `<div onclick="_ordNewPick(${i})" style="display:flex;align-items:center;gap:8px;padding:9px 10px;border-bottom:1px solid var(--bdr-lt);cursor:pointer">
+      <div style="width:38px;height:38px;border-radius:6px;background:var(--s2);overflow:hidden;flex-shrink:0;display:flex;align-items:center;justify-content:center;color:var(--t3)">${img ? `<img src="${escapeHtml(img)}" style="width:100%;height:100%;object-fit:cover" loading="lazy" alt="">` : (isP ? '📦' : '💎')}</div>
+      <div style="flex:1;min-width:0">
+        <div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(x.name||'(이름없음)')}</div>
+        <div style="font-size:10.5px;color:var(--t3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(sub)}</div>
+      </div>
+      ${pr ? `<span style="font-size:11px;color:var(--gold-lt);font-weight:700;flex-shrink:0">₩${pr.toLocaleString()}</span>` : ''}
+      <span style="font-size:18px;color:var(--gold-lt);flex-shrink:0">＋</span>
+    </div>`;
+  }).join('');
+}
+function _ordNewPick(i){
+  const it = (window._ordNewPool||[])[i]; if(!it) return;
+  const x = it.x, isP = it.k === 'p', code = isP ? (x.code||'') : _smpCode(x);
+  // PC _fillOrdRowFromProduct / _fillOrdRowFromSample 과 같은 칸
+  const row = { name: code ? `${x.name||''} [${code}]` : (x.name||''), qty:'', plating: x.plating || '실버', mat: x.mat || '브라스 (BRASS)',
+    size: isP ? (x.size||'') : (x.sz1||''), note: code, itemCode: code, unitPrice: isP ? (+x.price||0) : (+x.unitPrice||0), rcvHistory: [], img: _ordNewImgOf(x) };
+  if(!isP) row._smpId = x.id;
+  window._ordNewRows.push(row);
+  const v = document.getElementById('on_vendor');
+  if(v && !v.value.trim()){ const who = isP ? x.vendor : x.manager; const cl = (clients||[]).find(c => c && c.name && getInitial(c.name) === getInitial(who||'')); if(who) v.value = cl ? cl.name : who; _ordNewNoHint(); }
+  const s = document.getElementById('on_search'); if(s) s.value = '';
+  _ordNewSearch();
+  _ordNewRenderRows();
+  showToast('✓ ' + (x.name||'품목') + ' 추가 — 수량을 넣어 주세요', 'success');
+  setTimeout(() => { const q = document.querySelector('#on_rows [data-qty="' + (window._ordNewRows.length-1) + '"]'); if(q) q.focus(); }, 60);
+}
+function _ordNewAddBlank(){
+  window._ordNewRows.push({ name:'', qty:'', plating:'실버', mat:'브라스 (BRASS)', size:'', note:'', itemCode:'', unitPrice:0, rcvHistory:[] });
+  _ordNewRenderRows();
+  setTimeout(() => { const n = document.querySelector('#on_rows [data-name="' + (window._ordNewRows.length-1) + '"]'); if(n) n.focus(); }, 60);
+}
+function _ordNewSet(i, k, v){ const r = (window._ordNewRows||[])[i]; if(r) r[k] = (k === 'unitPrice') ? (+v||0) : v; if(k === 'qty' || k === 'unitPrice') _ordNewTotal(); }
+function _ordNewDel(i){ window._ordNewRows.splice(i, 1); _ordNewRenderRows(); }
+function _ordNewTotal(){
+  const el = document.getElementById('on_rowCnt'); if(!el) return;
+  const rows = window._ordNewRows || [];
+  const qty = rows.reduce((a,r) => a + (parseQty(r.qty)||0), 0), amt = rows.reduce((a,r) => a + (parseQty(r.qty)||0) * (+r.unitPrice||0), 0);
+  el.textContent = rows.length ? `· ${rows.length}개 품목 · ${qty.toLocaleString()}개${amt ? ' · ₩' + amt.toLocaleString() : ''}` : '';
+}
+function _ordNewPickImg(i){
+  const inp = document.createElement('input'); inp.type = 'file'; inp.accept = 'image/*';
+  inp.onchange = function(){
+    const f = inp.files && inp.files[0]; if(!f) return;
+    if(!String(f.type||'').startsWith('image/')){ showToast('이미지 파일만 가능합니다','warn'); return; }
+    const r = window._ordNewRows[i]; if(!r) return;
+    const tok = 'u' + Date.now(); r._up = tok;
+    const rd = new FileReader();
+    rd.onload = function(){ r.img = rd.result; _ordNewRenderRows();
+      uploadImageToR2(f).then(function(up){
+        if(r._up !== tok) return;
+        delete r._up;
+        if(up && /^https?:/.test(up.url||'')) r.img = up.url; else { r.img = ''; showToast('⚠ 사진 업로드 실패 — 다시 시도해 주세요','warn'); }
+        _ordNewRenderRows();
+      }).catch(function(){ if(r._up === tok){ delete r._up; r.img = ''; _ordNewRenderRows(); showToast('⚠ 사진 업로드 실패','warn'); } });
+    };
+    rd.readAsDataURL(f);
+  };
+  inp.click();
+}
+function _ordNewRenderRows(){
+  const el = document.getElementById('on_rows'); if(!el) return;
+  const rows = window._ordNewRows || [];
+  const fi = 'width:100%;padding:8px;font-size:15px;border:1px solid var(--bdr);border-radius:6px;background:var(--s1);color:var(--t1);font-family:inherit;box-sizing:border-box';
+  const lb = 'font-size:10px;color:var(--t3);display:block;margin-bottom:2px';
+  el.innerHTML = rows.length ? rows.map((r, i) => {
+    const img = r.img
+      ? `<div style="position:relative;width:54px;height:54px;border-radius:6px;overflow:hidden;border:1.5px solid var(--gold-line);flex-shrink:0"><img src="${escapeHtml(r.img)}" style="width:100%;height:100%;object-fit:cover;display:block">${r._up ? '<div style="position:absolute;inset:0;background:rgba(255,255,255,.6);display:flex;align-items:center;justify-content:center;font-size:16px">⏳</div>' : ''}</div>`
+      : `<div onclick="_ordNewPickImg(${i})" style="width:54px;height:54px;border-radius:6px;border:1.5px dashed var(--bdr);background:var(--s2);display:flex;align-items:center;justify-content:center;color:var(--t3);font-size:18px;cursor:pointer;flex-shrink:0">📷</div>`;
+    return `<div style="padding:10px;background:var(--s1);border:1px solid var(--bdr-lt);border-radius:8px;margin-bottom:6px">
+      <div style="display:flex;gap:8px;align-items:flex-start;margin-bottom:6px">
+        ${img}
+        <div style="flex:1;min-width:0">
+          <label style="${lb}">${i+1}. 품명${r.itemCode ? ` <span style="color:var(--gold-lt);font-family:monospace">${escapeHtml(r.itemCode)}</span>` : ''}${r._smpId ? ' <span style="color:var(--grn)">· 샘플 연결</span>' : ''}</label>
+          <input data-name="${i}" value="${escapeHtml(r.name||'')}" placeholder="품명" oninput="_ordNewSet(${i},'name',this.value)" style="${fi}">
+        </div>
+        <button type="button" onclick="_ordNewDel(${i})" title="품목 빼기" style="flex-shrink:0;width:30px;height:30px;border-radius:50%;border:1px solid var(--bdr);background:var(--s2);color:var(--t3);font-size:14px;line-height:1">×</button>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px">
+        <div><label style="${lb}">수량</label><input data-qty="${i}" type="number" inputmode="numeric" min="0" value="${escapeHtml(r.qty||'')}" oninput="_ordNewSet(${i},'qty',this.value)" style="${fi}"></div>
+        <div><label style="${lb}">단가(원)</label><input type="number" inputmode="numeric" min="0" value="${r.unitPrice||''}" oninput="_ordNewSet(${i},'unitPrice',this.value)" style="${fi}"></div>
+      </div>
+      <div style="display:grid;grid-template-columns:1.2fr 1fr .8fr;gap:6px">
+        <div><label style="${lb}">소재</label><input value="${escapeHtml(r.mat||'')}" oninput="_ordNewSet(${i},'mat',this.value)" style="${fi}"></div>
+        <div><label style="${lb}">도금</label><input value="${escapeHtml(r.plating||'')}" oninput="_ordNewSet(${i},'plating',this.value)" style="${fi}"></div>
+        <div><label style="${lb}">사이즈</label><input value="${escapeHtml(r.size||'')}" oninput="_ordNewSet(${i},'size',this.value)" style="${fi}"></div>
+      </div>
+    </div>`;
+  }).join('') : '<div style="text-align:center;color:var(--t3);font-size:12px;padding:12px;background:var(--s2);border-radius:8px">위에서 검색해 품목을 넣거나 「직접 입력」을 누르세요</div>';
+  _ordNewTotal();
+}
+async function saveOrdNew(){
+  if(_ordNewBusy) return;
+  const gv = id => { const e = document.getElementById(id); return e ? String(e.value||'').trim() : ''; };
+  const vendor = gv('on_vendor'), date = gv('on_date');
+  const rows = (window._ordNewRows||[]).filter(r => String(r.name||'').trim());
+  if(!vendor){ showToast('⚠ 고객사를 입력해 주세요','warn'); document.getElementById('on_vendor').focus(); return; }
+  if(!date){ showToast('⚠ 발주일을 입력해 주세요','warn'); return; }
+  if(!rows.length){ showToast('⚠ 품목을 1개 이상 넣어 주세요','warn'); return; }
+  if(rows.some(r => r._up)){ showToast('⏳ 사진 올리는 중입니다 — 잠시 후 다시 눌러 주세요','info'); return; }
+  const noQty = rows.filter(r => !(parseQty(r.qty) > 0));
+  if(noQty.length && !confirm(`수량이 비어 있는 품목이 ${noQty.length}개 있습니다.\n그대로 등록할까요?`)) return;
+  // 🔒 노션-우선 (PC와 같음): 노션 발주서 DB 연결이 없으면 등록하지 않음
+  if(!notionCfg || !notionCfg.workerUrl || !notionCfg.ordDb){ showToast('⚠ 노션 발주서 DB가 연결되지 않아 등록할 수 없습니다','error'); return; }
+  const cl = (clients||[]).find(c => c && String(c.name||'').trim() === vendor);
+  if(!cl && !confirm(`「${vendor}」은(는) 고객사 목록에 없습니다.\n발주번호 이니셜이 ${_mGenOrderNo(vendor, date).replace(/\d.*$/,'')}(으)로 정해집니다. 그대로 등록할까요?\n(고객사는 PC 영업 > 고객사에서 등록)`)) return;
+  const smpIds = [...new Set(rows.map(r => r._smpId).filter(x => x != null))];
+  const cleanRows = rows.map(r => { const { _smpId, _up, ...rest } = r; return { ...rest, name: String(rest.name).trim(), img: /^https?:/.test(rest.img||'') ? rest.img : '' }; });
+  const memoList = gv('on_memo').split('\n').map(t => t.trim()).filter(Boolean).map(t => ({ text: t, checked: false }));
+  const now = new Date().toISOString();
+  const o = {
+    id: Date.now(), createdAt: now, vendor, factory: gv('on_factory'), manager: '',
+    date, ship: gv('on_ship') || _mAddDays(date, M_ORDER_SHIP_LEAD_DAYS), factShip: gv('on_factShip'),
+    no: gv('on_no') || _mGenOrderNo(vendor, date), status: '의뢰', completedAt: '',
+    memo: memoList.map(n => '[ ] ' + n.text).join('\n'), memoList,
+    factoryNotice: gv('on_factoryNotice'), rows: cleanRows, files: [], prepaidAmount: 0
+  };
+  if(smpIds.length) o.smpIds = smpIds;
+  if((orders||[]).some(x => x && x.no === o.no) && !confirm(`발주번호 ${o.no}이(가) 이미 있습니다. 그대로 등록할까요?`)) return;
+  const items = cleanRows.map(r => `${r.name} ×${r.qty||1}`).join(', ');
+  const p = {
+    "발주번호":{title:[{text:{content:o.no.slice(0,2000)}}]},
+    "업체명":{rich_text:[{text:{content:vendor.slice(0,2000)}}]},
+    "공장":{rich_text:[{text:{content:(o.factory||'').slice(0,2000)}}]},
+    "담당자":{rich_text:[{text:{content:''}}]},
+    "품목목록":{rich_text:chunkRichText(items)},
+    "품목상세JSON":{rich_text:chunkRichText(JSON.stringify(cleanRows))},
+    "첨부파일JSON":{rich_text:chunkRichText('[]')},
+    "품목수":{number:cleanRows.length},
+    "메모":{rich_text:chunkRichText(memoList.length ? 'JSON::' + JSON.stringify(memoList) : '')},
+    "공장주의사항":{rich_text:chunkRichText(o.factoryNotice||'')},
+    "상태":{select:{name:'의뢰'}},
+    "발주일":{date:{start:o.date}},
+    "요청출고일":{date:{start:o.ship}},
+    "받은선금":{number:0}, "선금율":{number:0}
+  };
+  if(o.factShip) p["공장출고일"] = {date:{start:o.factShip}};
+  _ordNewBusy = true;
+  const btn = document.getElementById('on_save'); if(btn){ btn.disabled = true; btn.textContent = '등록 중…'; }
+  try{
+    showToast('🔄 노션에 발주 등록 중...','info');
+    const res = await nCreate(notionCfg.ordDb, p);
+    if(!res || !res.id) throw new Error('노션 응답 없음');
+    o._notionId = res.id;
+  }catch(e){
+    console.error('[발주 등록]', e);
+    showToast('⚠ 등록 실패 — ' + ((e && e.message) || '노션 저장 오류') + ' (창은 그대로 둡니다)','error');
+    _ordNewBusy = false; if(btn){ btn.disabled = false; btn.textContent = '발주 등록'; }
+    return;
+  }
+  orders.unshift(o);
+  saveAll();
+  _ordNewBusy = false;
+  window._ordNewRows = [];
+  closeModal();
+  if(_ordFilter !== 'req' && _ordFilter !== 'all') setOrdFilter('req'); else { renderOrdCliFilter(); renderOrdList(); }
+  try{ renderDash(); }catch(_){}
+  showToast(`✓ 발주 ${o.no} 등록 완료 · PC에도 반영됩니다`,'success');
 }
 
 async function changeOrdStatus(ordId, newStatus){
@@ -5793,7 +6123,9 @@ async function changeSmpStatus(smpId, newStatus){
   const s = samples.find(x=>x.id==smpId);
   if(!s) return;
   if(!confirm(`상태를 "${newStatus}"(으)로 변경할까요?`)) return;
+  const _oldSt = s.status;
   s.status = newStatus;
+  _mSmpStampDone(s, _oldSt);
   saveAll();
   if(s._notionId && notionCfg && notionCfg.workerUrl){
     showToast('🔄 노션 동기화 중...', 'info');
@@ -6314,6 +6646,10 @@ function openSmpForm(smpId){
       <label>메모/요청사항</label>
       <textarea id="smp_desc" placeholder="(선택)">${escapeHtml(v('desc'))}</textarea>
     </div>
+    <div style="display:flex;gap:16px;flex-wrap:wrap;margin:-4px 0 14px;font-size:13px;color:var(--t2)">
+      <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="smp_star" ${s&&s.star?'checked':''} style="width:18px;height:18px;margin:0"> ⭐ 문제 제품</label>
+      <label style="display:flex;align-items:center;gap:6px" title="체크하면 고객사 J-PRO 화면에 보이지 않음"><input type="checkbox" id="smp_noJpro" ${s&&s.noJpro?'checked':''} style="width:18px;height:18px;margin:0"> 🔒 JPRO 비공개</label>
+    </div>
     <div class="form-r">
       <label>📷 사진</label>
       ${photoWidget('smpAdd', _photoGet('smpAdd'))}
@@ -6356,8 +6692,11 @@ async function saveSmp(smpId){
     devCost: +document.getElementById('smp_devCost').value || 0,
     desc: document.getElementById('smp_desc').value.trim(),
     imgs: _photoGet('smpAdd'),
+    noJpro: !!(document.getElementById('smp_noJpro')||{}).checked,   // 🔒 JPRO 비공개 (PC 2026-11-19)
+    star: !!(document.getElementById('smp_star')||{}).checked,       // ⭐ 문제 제품 (PC 2026-11-23)
     createdAt: (old && old.createdAt) || new Date().toISOString()
   };
+  _mSmpStampDone(updated, old ? old.status : '');
 
   // 노션 동기화
   if(notionCfg && notionCfg.workerUrl && notionCfg.smpDb){
@@ -6381,7 +6720,9 @@ async function saveSmp(smpId){
         "입고원가":{number:updated.costPrice||0},
         "샘플단가":{number:updated.unitPrice||0},
         "개발비":{number:updated.devCost||0},
-        "예시이미지JSON":{rich_text: chunkRichText(JSON.stringify(updated.imgs||[]))}
+        "예시이미지JSON":{rich_text: chunkRichText(JSON.stringify(updated.imgs||[]))},
+        "JPRO비공개":{checkbox:!!updated.noJpro},
+        "문제표시":{checkbox:!!updated.star}
       };
       if(updated.plating) props["도금"] = {select:{name:updated.plating}};
       if(updated.factShip) props["공장출고일"] = {date:{start:updated.factShip}};
@@ -7342,7 +7683,7 @@ async function deleteAs(asId){
 // ════════════════════════════════════════════
 // 새 버전 배포 시 이 숫자만 올리면 → 기존 사용자 자동 캐시 클리어 + 새로고침
 // ⚠️ 배포 시마다 반드시 이 번호를 올려야 모바일 캐시가 자동으로 비워집니다 (YYYY-MM-DD-NN)
-const APP_VERSION = '2026-11-10-18';
+const APP_VERSION = '2026-12-03-19';
 
 async function checkAppVersion(){
   const savedVer = localStorage.getItem('ek_app_version');
@@ -7504,7 +7845,7 @@ window.onload = async ()=>{
     'saveSmp','changeSmpStatus','deleteSmp','autoSyncSmpToProductDB',
     'saveAs','changeAsStatus','deleteAs',
     'saveIo','deleteIo','_applyIoToStock',
-    'saveOrdEdit','changeOrdStatus','_addRcv','_removeRcvHist','_updateRcvHist',
+    'saveOrdEdit','saveOrdNew','changeOrdStatus','_addRcv','_removeRcvHist','_updateRcvHist',
     'mSaveReturn','mConfirmReturnComplete','mUndoReturnComplete',
     'saveProdEdit','adjustProdStock','_applyStockCount','ordEditRegisterToDB'];
   var wrapped = 0;
@@ -7561,6 +7902,7 @@ window.onload = async ()=>{
     }
     btn.textContent='💬 J-PRO'+(n?' 문의 '+n:'')+(st.pending?' · 가입 대기 '+st.pending:'');
     if(st.open)open();
+    try{ if(window.mQuoteReqPaint) window.mQuoteReqPaint(); }catch(e){}
   }
   function close(){st.open=false;var p=document.getElementById('mJproPanel');if(p)p.remove();}
   function open(){
@@ -7651,6 +7993,158 @@ window.onload = async ()=>{
   setTimeout(tick,6000);
   setInterval(function(){if(!document.hidden)tick();},3*60*1000);
   document.addEventListener('visibilitychange',function(){if(!document.hidden)tick();});
+})();
+</script>
+
+<script>
+/* 💰 J-PRO 견적 요청 — 모바일 알림 (PC jpro-bridge.js 「💰 견적 요청」과 같은 기준, DW 2026-12-03)
+ *  고객이 J-PRO 「+ 견적 요청」으로 보낸 건(샘플 메모 'J-PRO(견적)', 상태 의뢰)을 하단 버튼으로 알린다.
+ *  · 샘플 목록·고객사 칩에서는 빠짐(isJproQuoteReq) — PC와 같음
+ *  · 패널: 두 줄 목록 → 열어보기(비교·수량·목표·요청 사항·첨부 사진/파일)
+ *  · 견적서 작성·회신·샘플 전환은 「견적 요청 탭 열기」 → PC 영업 > 💰 견적 요청 화면(폰에서 그대로)
+ *  · 상태: 새 요청 / 회신함('EK견적::' 기록이 있으면). 견적서 작성 여부는 모바일에 견적서 데이터가 없어 PC 화면에서 확인 */
+(function(){
+  'use strict';
+  var st = { open:false, exp:{} };
+  var SENT_RE = /^EK견적::(.*)$/m;
+  function esc(s){ return String(s==null?'':s).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
+  function ok(){ return typeof samples !== 'undefined' && Array.isArray(samples) && typeof isJproQuoteReq === 'function'; }
+  function reqs(){ return samples.filter(isJproQuoteReq).sort(function(a,b){ return String(b.reqDate||'').localeCompare(String(a.reqDate||'')) || ((+b.id||0)-(+a.id||0)); }); }
+  function sentOf(s){ var m = String(s.desc||'').match(SENT_RE); if(!m) return null; try{ return JSON.parse(m[1]); }catch(_){ return null; } }
+  function title(s){ return String(s.name||'').replace(/^\s*\[견적\]\s*/,'') || '견적 요청'; }
+  function code(s){ return s._notionId ? 'S-' + String(s._notionId).replace(/-/g,'').slice(-6).toUpperCase() : ''; }
+  function parse(s){
+    var o = { by:'', combos:[], qty:'', target:'', extra:[], memo:[] };
+    String(s.desc||'').split('\n').forEach(function(l, i){
+      var t = l.replace(/\t+/g,'  ').trim(); if(!t) return;
+      if(i === 0 && /^J-PRO\(/.test(t)){ o.by = t.replace(/^J-PRO\([^)]*\)\s*/,''); return; }
+      if(SENT_RE.test(t)) return;
+      var m;
+      if((m = t.match(/^비교:\s*(.*)$/))){ o.combos = m[1].split(/\s*\/\s*/).filter(Boolean); return; }
+      if((m = t.match(/^예상 수량\s*(.*)$/))){ o.qty = m[1]; return; }
+      if((m = t.match(/^목표 단가\s*(.*)$/))){ o.target = m[1]; return; }
+      if(/^(스톤|그림 설명):/.test(t)){ o.extra.push(t); return; }
+      o.memo.push(t);
+    });
+    return o;
+  }
+  function isImgF(f){ var u = String((f && (f.url||f)) || ''); return /^image\//.test((f && f.type) || '') || /\.(png|jpe?g|gif|webp|bmp|heic)(\?|$)/i.test(decodeURIComponent(u.split('#')[0])); }
+  function attFiles(s){
+    var out = [], seen = {};
+    (s.imgs||[]).concat(s.sourceDoc||[]).forEach(function(f){
+      var u = f && (f.url||f); if(typeof u !== 'string' || !/^https?:/.test(u) || seen[u]) return; seen[u] = 1;
+      out.push({ url:u, name:(f && f.name) || decodeURIComponent(u.split('?')[0].split('/').pop() || '파일'), img:isImgF(f) });
+    });
+    return out;
+  }
+  function cliName(s){ var m = String(s.manager||'').trim(); try{ var c = (clients||[]).find(function(x){ return x && (String(x.initials||'').trim().toUpperCase() === m.toUpperCase() || String(x.name||'').trim() === m); }); if(c && c.name) return c.name; }catch(_){} return m; }
+  function badge(t, bg, fg){ return '<span style="background:'+bg+';color:'+fg+';border-radius:5px;padding:1px 7px;font-size:11px;font-weight:700;white-space:nowrap">'+esc(t)+'</span>'; }
+  function bcss(pri){ return 'border:1px solid '+(pri?'#b7791f':'var(--bdr,#ccc)')+';background:'+(pri?'#b7791f':'transparent')+';color:'+(pri?'#fff':'inherit')+';border-radius:8px;padding:8px 12px;font-weight:600;font-size:13px;font-family:inherit'; }
+
+  function place(btn){
+    var jp = document.getElementById('mJproBtn'), bot = 76, left = 12;
+    if(jp){
+      var r = jp.getBoundingClientRect();
+      if(r.width && r.right + 8 + btn.offsetWidth <= window.innerWidth - 80) left = Math.round(r.right + 8);   // 오른쪽 + 버튼(FAB)과 안 겹치면 옆에
+      else bot = 122;                                                                                          // 아니면 J-PRO 문의 버튼 위에
+    }
+    btn.style.left = left + 'px';
+    btn.style.bottom = 'calc(' + bot + 'px + var(--safe-bot,0px))';
+    btn.dataset.bot = bot;
+  }
+  function paint(){
+    if(!ok()) return;
+    var list = reqs(), btn = document.getElementById('mQuoteBtn');
+    try{ var more = document.getElementById('moreQuoteCnt'); if(more) more.textContent = list.length ? String(list.length) : ''; }catch(_){}
+    if(!list.length){ if(btn) btn.remove(); close(); return; }
+    var fresh = list.filter(function(s){ return !sentOf(s); }).length, sent = list.length - fresh;
+    if(!btn){
+      btn = document.createElement('button'); btn.id = 'mQuoteBtn'; btn.type = 'button';
+      btn.style.cssText = 'position:fixed;left:12px;bottom:calc(76px + var(--safe-bot,0px));z-index:80;border:0;border-radius:999px;padding:9px 14px;font-weight:700;font-size:13px;background:#b7791f;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.2);font-family:inherit';
+      btn.addEventListener('click', function(){ st.open ? close() : open(); });
+      document.body.appendChild(btn);
+    }
+    btn.textContent = '💰 견적 요청' + (fresh ? ' ' + fresh : '') + (!fresh && sent ? ' · 회신함 ' + sent : '');
+    btn.style.display = (typeof curPage === 'undefined' || curPage !== 'pgMore' || !document.getElementById('pcFrameWrap') || document.getElementById('pcFrameWrap').style.display !== 'block') ? '' : 'none';
+    place(btn);
+    if(st.open) open();
+  }
+  function close(){ st.open = false; var p = document.getElementById('mQuotePanel'); if(p) p.remove(); }
+  function row(s){
+    var o = parse(s), sent = sentOf(s), att = attFiles(s), isOpen = !!st.exp[String(s.id)];
+    var ini = String(s.manager||'').trim().toUpperCase().slice(0,3) || '?', col = '#64748b';
+    try{ col = initColor(getInitial(s.manager||'') || ini, s.manager) || col; }catch(_){}
+    var b = sent ? badge('회신함 ' + (sent.at||''), '#ddf3e4', '#1e6b3a') : badge('새 요청', '#fde7c4', '#8a5a00');
+    var sum = [o.combos.length ? '비교 ' + o.combos.join(' / ') : '', o.qty ? '수량 ' + o.qty : '', o.target ? '목표 ' + o.target : ''].filter(Boolean).join(' · ');
+    var h = '<div data-id="'+esc(s.id)+'" style="border-top:1px solid var(--bdr,#eee);padding:10px 0">'
+      + '<div data-act="exp" style="display:flex;flex-direction:column;gap:4px;cursor:pointer">'
+      +   '<div style="display:flex;align-items:center;gap:6px;min-width:0"><span style="background:'+esc(col)+';color:#fff;border-radius:5px;padding:1px 6px;font-size:11px;font-weight:700;flex:0 0 auto">'+esc(ini)+'</span>'
+      +     '<b style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(title(s))+'</b>'+b+'</div>'
+      +   '<div style="font-size:12px;color:#777;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc([cliName(s), s.reqDate||'', att.length ? '📎 '+att.length : '', sum].filter(Boolean).join(' · '))+'</div>'
+      +   '<div style="font-size:11.5px;color:#b7791f;font-weight:600">'+(isOpen?'접기 ▴':'열어보기 ▾')+'</div>'
+      + '</div>';
+    if(isOpen){
+      var line = function(k, v){ return v ? '<div style="display:flex;gap:8px;padding:2px 0"><span style="color:#888;flex:0 0 64px">'+esc(k)+'</span><span style="flex:1;min-width:0;white-space:pre-wrap;word-break:break-word">'+esc(v)+'</span></div>' : ''; };
+      h += '<div style="margin-top:8px;padding:10px;border-radius:10px;background:var(--s2,#f6f4ef);font-size:13px">'
+        + line('고객사', cliName(s) + (o.by ? ' · ' + o.by : '')) + line('번호', code(s)) + line('유형', s.type||'')
+        + line('비교', o.combos.join('\n')) + line('예상 수량', o.qty) + line('목표 단가', o.target)
+        + line('요청 사항', o.extra.concat(o.memo).join('\n'))
+        + (sent ? line('회신', (sent.no||'') + ' · ' + (sent.lines||[]).map(function(l){ return l[0] + (l[1]?' ('+l[1]+')':'') + ' ' + (sent.cur==='USD'?'$':'') + (+l[2]||0).toLocaleString() + (sent.cur==='USD'?'':'원'); }).join('\n')) : '')
+        + (att.length ? '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">' + att.map(function(f){
+            return f.img
+              ? '<img src="'+esc(f.url)+'" data-zoom="'+esc(f.url)+'" data-cap="'+esc(f.name)+'" loading="lazy" alt="" style="width:64px;height:64px;object-fit:cover;border-radius:8px;border:1px solid var(--bdr,#ddd);background:#fff">'
+              : '<a href="'+esc(f.url)+'" target="_blank" rel="noopener" style="display:inline-flex;align-items:center;gap:4px;height:36px;padding:0 10px;border:1px solid var(--bdr,#ddd);border-radius:8px;background:#fff;color:inherit;font-size:12px;max-width:220px;text-decoration:none"><span>📎</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(f.name)+'</span></a>';
+          }).join('') + '</div>' : '')
+        + '</div>';
+    }
+    return h + '</div>';
+  }
+  function open(){
+    st.open = true;
+    var p = document.getElementById('mQuotePanel');
+    if(!p){
+      p = document.createElement('div'); p.id = 'mQuotePanel';
+      p.style.cssText = 'position:fixed;left:8px;right:8px;bottom:calc(122px + var(--safe-bot,0px));z-index:82;max-height:65vh;overflow:auto;background:var(--s1,#fff);color:var(--t1,#111);border:1px solid var(--bdr,#ddd);border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.25);padding:14px;font-size:14px';
+      document.body.appendChild(p); p.addEventListener('click', onClick);
+    }
+    var btn = document.getElementById('mQuoteBtn'); if(btn && +btn.dataset.bot > 76) p.style.bottom = 'calc(168px + var(--safe-bot,0px))';
+    var list = reqs();
+    p.innerHTML = '<div style="display:flex;align-items:center;gap:6px"><b style="font-size:15px">💰 J-PRO 견적 요청</b><span style="margin-left:auto"></span><button type="button" data-act="close" style="'+bcss(false)+'">닫기</button></div>'
+      + '<div style="margin:6px 0 4px;color:#888;font-size:12px">고객이 J-PRO 「견적 요청」으로 보낸 건 · 샘플 목록에는 나오지 않습니다</div>'
+      + (list.map(row).join('') || '<div style="padding:12px 0;color:#888">새 견적 요청이 없습니다.</div>')
+      + '<div style="position:sticky;bottom:-14px;background:var(--s1,#fff);padding:10px 0 2px;margin-top:6px;border-top:1px solid var(--bdr,#eee)"><button type="button" data-act="tab" style="'+bcss(true)+';width:100%">견적 요청 탭 열기 (견적서 작성·회신)</button></div>';
+  }
+  function zoom(url, cap){
+    var o = document.createElement('div');
+    o.style.cssText = 'position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.85);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:16px;box-sizing:border-box';
+    o.innerHTML = '<img src="'+esc(url)+'" alt="" style="max-width:100%;max-height:calc(100% - 60px);object-fit:contain;border-radius:8px;background:#fff"><div style="color:#fff;font-size:13px;text-align:center">'+esc(cap||'')+'</div><a href="'+esc(url)+'" target="_blank" rel="noopener" style="color:#fde7c4;font-size:13px">원본 열기 · 저장</a>';
+    o.addEventListener('click', function(e){ if(e.target.tagName !== 'A') o.remove(); });
+    document.body.appendChild(o);
+  }
+  function onClick(e){
+    var z = e.target.closest('img[data-zoom]'); if(z){ zoom(z.getAttribute('data-zoom'), z.getAttribute('data-cap')); return; }
+    var a = e.target.closest('[data-act]'); if(!a) return;
+    var act = a.getAttribute('data-act');
+    if(act === 'close'){ close(); return; }
+    if(act === 'tab'){ close(); window.mOpenQuoteReqTab(); return; }
+    if(act === 'exp'){ var r = a.closest('[data-id]'); if(!r) return; var k = r.getAttribute('data-id'); st.exp[k] = !st.exp[k]; open(); }
+  }
+  // 더보기·패널 → PC 영업 > 💰 견적 요청 화면 (같은 주소라 저장 공간을 같이 씀)
+  window.mOpenQuoteReqTab = function(){
+    try{ localStorage.setItem('ek3_salesSubTab', 'quotereq'); }catch(_){}
+    if(typeof goPCTab === 'function') goPCTab('sales');
+    var fr = document.getElementById('pcFrame'), tries = 0;
+    (function go(){
+      try{ var w = fr && fr.contentWindow; if(w && typeof w.setSalesSubTab === 'function'){ w.setSalesSubTab('quotereq'); return; } }catch(_){}
+      if(++tries < 40) setTimeout(go, 500);
+    })();
+    paint();
+  };
+  window.mQuoteReqPaint = paint;
+  setTimeout(paint, 2500);
+  setInterval(function(){ if(!document.hidden) paint(); }, 20000);
+  document.addEventListener('visibilitychange', function(){ if(!document.hidden) setTimeout(paint, 800); });
+  window.addEventListener('resize', function(){ var b = document.getElementById('mQuoteBtn'); if(b) place(b); });
 })();
 </script>
 
