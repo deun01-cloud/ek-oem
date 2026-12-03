@@ -3272,21 +3272,24 @@ window.addEventListener('message', function(ev){
     </div>
     <div class="fg"><label>규격 / 사이즈</label><input class="fi" id="pd_size" placeholder="체인두께 2.7mm, 길이 180mm" oninput="updatePdJproHint()"></div>
   </div>
-  <div class="fr3" style="grid-template-columns:repeat(5,1fr)">
+  <!-- [2026-12-03] 오와 열: 위·아래 칸과 같은 3칸 줄로 — ①원가 재료 ②가격 ③개발비·재고 -->
+  <div class="fr3">
+    <div class="fg"><label title="JPRO 견적 핵심">중량 (g) <span style="color:var(--gold-lt)">★</span></label><input class="fi" type="number" id="pd_weight" placeholder="실측 중량" step="0.1" oninput="updatePdCostAnalysis()"></div>
+    <div class="fg"><label title="원가 계산용">입고단가 (¥)</label><input class="fi" type="number" id="pd_cnyPrice" placeholder="0" min="0" step="0.01" oninput="updatePdCostAnalysis();updatePdJproHint()"></div>
+    <div class="fg"><label title="금은 순금 기준, 해리 금 10%·10K 15%·은 10% 자동">원자재 시세 (₩/g)</label><input class="fi" type="number" title="금은 순금 기준, 해리 금 10%·10K 15%·은 10% 자동" id="pd_matRate" placeholder="0" min="0" step="1" oninput="updatePdCostAnalysis()"></div>
+  </div>
+  <div class="fr3">
+    <div class="fg"><label title="위안가가 있으면 자동 계산">생산원가 (원)</label><input class="fi" type="number" id="pd_costPrice" placeholder="0" min="0" title="위안가가 있으면 자동 계산"></div>
+    <div class="fg"><label>마진 (%)</label><input class="fi" type="number" id="pd_marginPct" placeholder="30" min="0" max="99" step="1" title="OEM 품번: 권장 출고단가 = 생산원가 ÷ (1 − 마진/100)&#10;자사 브랜드(VV·VC·RH) 품번: 생산원가 × 1.1(금 소재 × 1.03) 로 계산되어 이 값은 쓰이지 않습니다" oninput="updatePdCostAnalysis()"></div>
     <div class="fg">
       <label>출고단가 (원)</label>
       <input class="fi" type="number" id="pd_price" placeholder="13000" min="0" oninput="onPdPriceManualEdit()">
     </div>
-    <div class="fg"><label title="위안가가 있으면 자동 계산">생산원가 (원)</label><input class="fi" type="number" id="pd_costPrice" placeholder="0" min="0" title="위안가가 있으면 자동 계산"></div>
+  </div>
+  <div class="fr3">
     <div class="fg"><label>개발비 (원)</label><input class="fi" type="number" id="pd_devCost" placeholder="0" min="0"></div>
     <div class="fg"><label>재고 수량</label><input class="fi" type="number" id="pd_stock" placeholder="0" min="0"></div>
     <div class="fg"><label title="0이면 알림 끔">안전재고</label><input class="fi" type="number" id="pd_safetyStock" placeholder="0=알림 끔" min="0"></div>
-  </div>
-  <div class="fr3" style="grid-template-columns:repeat(5,1fr)">
-    <div class="fg"><label title="JPRO 견적 핵심">중량 (g) <span style="color:var(--gold-lt)">★</span></label><input class="fi" type="number" id="pd_weight" placeholder="실측 중량" step="0.1" oninput="updatePdCostAnalysis()"></div>
-    <div class="fg"><label title="원가 계산용">입고단가 (¥)</label><input class="fi" type="number" id="pd_cnyPrice" placeholder="0" min="0" step="0.01" oninput="updatePdCostAnalysis();updatePdJproHint()"></div>
-    <div class="fg"><label title="금은 순금 기준, 해리 금 10%·10K 15%·은 10% 자동">원자재 시세 (₩/g)</label><input class="fi" type="number" title="금은 순금 기준, 해리 금 10%·10K 15%·은 10% 자동" id="pd_matRate" placeholder="0" min="0" step="1" oninput="updatePdCostAnalysis()"></div>
-    <div class="fg"><label>마진 (%)</label><input class="fi" type="number" id="pd_marginPct" placeholder="30" min="0" max="99" step="1" title="OEM 품번: 권장 출고단가 = 생산원가 ÷ (1 − 마진/100)&#10;자사 브랜드(VV·VC·RH) 품번: 생산원가 × 1.1(금 소재 × 1.03) 로 계산되어 이 값은 쓰이지 않습니다" oninput="updatePdCostAnalysis()"></div>
   </div>
   <!-- 원가 분석 자동 표시 영역 -->
   <div id="pd_costAnalysis" style="margin-top:8px;padding:10px 14px;background:rgba(232,200,90,.06);border:1px solid rgba(232,200,90,.3);border-radius:6px;font-size:13px;display:none">
@@ -7406,7 +7409,7 @@ function updatePdCostAnalysis(){
     marginPctEl.style.color = _ownLock ? 'transparent' : '';   // 자사 브랜드는 마진 숫자를 보이지 않게 (헷갈림 방지, 값은 보존)
     marginPctEl.style.cursor = _ownLock ? 'not-allowed' : '';
     const _lbl = marginPctEl.previousElementSibling;
-    if(_lbl && _lbl.tagName==='LABEL') _lbl.textContent = _ownLock ? ('마진 (자사 브랜드 ×'+ownBrandMarkup(document.getElementById('pd_mat')?.value||'')+' 고정)') : '마진 (%)';
+    if(_lbl && _lbl.tagName==='LABEL') _lbl.textContent = _ownLock ? ('마진 (자사 ×'+ownBrandMarkup(document.getElementById('pd_mat')?.value||'')+' 고정)') : '마진 (%)';
   }
 
   // 생산원가 = 위안화 입고단가 × QUOTE_CN_RATE + 중량 × 시세
