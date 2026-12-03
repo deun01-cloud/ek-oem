@@ -2030,6 +2030,7 @@ function mapNotionInvoice(row){
     status:    np.select(p['상태'])||'발행완료',
     memo:      np.text(p['메모']),
     items,
+    payments: (function(){ try{ const a=JSON.parse(np.text(p['입금이력JSON'])||'[]'); return Array.isArray(a)?a:[]; }catch(e){ return []; } })(),
     itemSummary: np.text(p['품목요약'])
   };
 }
@@ -4537,6 +4538,28 @@ function _invVisible(list){
   return D.filter(v=> v._isConsolidated || !((v._consolidatedInvoiceId!=null && consIds.has(String(v._consolidatedInvoiceId))) || childKeys.has(_invStableKey(v))));
 }
 
+// 💵 해외(USD) 거래명세서 = 커머셜 인보이스 (PC 2026-11-26) — 모바일도 달러로 표시 (2026-12-03)
+//   PC와 같은 판정: cur==='USD' 또는 품목에 unitUsd가 있으면 해외. 원화 칸(supplyAmt·total)은 환율 환산값이라 그대로 두고 표시만 달러로.
+function _mInvIsUsd(v){ return !!v && (v.cur==='USD' || (v.cur!=='KRW' && Array.isArray(v.items) && v.items.some(r=>r && r.unitUsd!=null))); }
+function _mInvRate(v){
+  if(v && +v.rate>0) return +v.rate;
+  const r=((v&&v.items)||[]).find(x=>x && +x.unitUsd>0 && +x.unit>0);
+  if(r) return +r.unit/+r.unitUsd;
+  let n=0; try{ n=parseFloat(localStorage.getItem('ek_mgt_usd_rate'))||0; }catch(_){} return n>0?n:1400;
+}
+function _mR2(n){ return Math.round((+n||0)*100)/100; }
+function _mUsd(n){ return '$'+(+n||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2}); }
+function _mItemUsd(it, rate){ return it && it.unitUsd!=null ? +it.unitUsd : (+(it&&it.unit)||0)/rate; }
+function _mInvTotalUsd(v){
+  if(v && +v.totalUsd>0) return +v.totalUsd;
+  const rate=_mInvRate(v);
+  return _mR2(((v&&v.items)||[]).reduce((s,r)=>s+(+r.qty||0)*_mItemUsd(r, rate),0));
+}
+function _mInvPaidUsd(v){
+  const rate=_mInvRate(v);
+  return _mR2(((v&&v.payments)||[]).reduce((s,x)=>s+(x.usd!=null?+x.usd:(+x.amount||0)/rate),0));
+}
+
 function renderInvList(){
   const q = (document.getElementById('invSearch')?.value||'').toLowerCase();
   let list = _invVisible(invoiceHistory);
@@ -4575,7 +4598,9 @@ function renderInvList(){
       <div class="li-h">
         ${initBadge(v.vendor)}
         <span class="li-vendor">${escapeHtml(v.vendor||'-')}</span>
-        <span style="font-size:13.5px;font-weight:700;color:var(--gold-lt);font-family:'Cormorant Garamond',serif">₩${(+v.total||0).toLocaleString()}</span>
+        ${_mInvIsUsd(v)
+          ? `<span style="font-size:10px;font-weight:700;color:#1d4f91;background:#e0ecfb;border-radius:4px;padding:1px 5px;flex-shrink:0">USD</span><span style="text-align:right;flex-shrink:0"><span style="display:block;font-size:13.5px;font-weight:700;color:var(--gold-lt)">${_mUsd(_mInvTotalUsd(v))}</span><span style="display:block;font-size:10px;color:var(--t3)">≈₩${(+v.total||0).toLocaleString()}</span></span>`
+          : `<span style="font-size:13.5px;font-weight:700;color:var(--gold-lt);font-family:'Cormorant Garamond',serif">₩${(+v.total||0).toLocaleString()}</span>`}
       </div>
       <div class="li-meta">
         <span><span class="lbl">발행</span> ${escapeHtml(v.issuedAt||'-')}</span>
@@ -6521,14 +6546,17 @@ function showIoDetail(id){
 function showInvDetail(id){
   const v = invoiceHistory.find(x=>x.id==id);
   if(!v) return;
+  const _usd = _mInvIsUsd(v), _rate = _usd ? _mInvRate(v) : 0;
+  const _unitTxt = it => _usd ? _mUsd(_mItemUsd(it, _rate)) : '₩'+(+it.unit||0).toLocaleString();
+  const _amtTxt  = it => _usd ? _mUsd(_mR2((+it.qty||0)*_mItemUsd(it, _rate))) : '₩'+(+it.amt||0).toLocaleString();
   const itemsHtml = (v.items||[]).map((it,i)=>`<div style="display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid var(--bdr-lt);font-size:12px">
     <div style="flex:1;min-width:0">
       <div style="font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${i+1}. ${escapeHtml(it.name||'-')}</div>
       ${it.code?`<div style="font-size:10.5px;color:var(--t3);font-family:monospace">${escapeHtml(it.code)}</div>`:''}
     </div>
     <div style="text-align:right;flex-shrink:0;margin-left:8px">
-      <div>${it.qty||0}개 × ₩${(+it.unit||0).toLocaleString()}</div>
-      <div style="font-weight:600;color:var(--gold-lt)">₩${(+it.amt||0).toLocaleString()}</div>
+      <div>${it.qty||0}개 × ${_unitTxt(it)}</div>
+      <div style="font-weight:600;color:var(--gold-lt)">${_amtTxt(it)}</div>
     </div>
   </div>`).join('');
   const body = `
@@ -6537,14 +6565,20 @@ function showInvDetail(id){
     <div class="dt-row"><span class="l">발행일</span><span class="v">${escapeHtml(v.issuedAt||'-')}</span></div>
     <div class="dt-row"><span class="l">출고일</span><span class="v">${escapeHtml(v.shipDate||'-')}</span></div>
     <div class="dt-row"><span class="l">상태</span><span class="v">${escapeHtml(v.status||'-')}</span></div>
-    ${(v.items||[]).length ? `<div style="margin-top:14px"><div style="font-size:11px;font-weight:700;color:var(--t3);margin-bottom:6px">품목 (${(v.items||[]).length}개)</div>${itemsHtml}</div>` : ''}
-    <div style="margin-top:14px;padding:10px;background:var(--gold-bg);border:1px solid var(--gold-line);border-radius:7px">
+    ${_usd ? `<div class="dt-row"><span class="l">구분</span><span class="v"><span style="font-size:11px;font-weight:700;color:#1d4f91;background:#e0ecfb;border-radius:4px;padding:1px 6px">해외 USD · 커머셜 인보이스</span></span></div>${v.ciNo?`<div class="dt-row"><span class="l">인보이스 번호</span><span class="v" style="font-family:monospace">${escapeHtml(v.ciNo)}</span></div>`:''}` : ''}
+    ${(v.items||[]).length ? `<div style="margin-top:14px"><div style="font-size:11px;font-weight:700;color:var(--t3);margin-bottom:6px">품목 (${(v.items||[]).length}개)${_usd?' · 단가 USD':''}</div>${itemsHtml}</div>` : ''}
+    ${_usd ? (()=>{ const t=_mInvTotalUsd(v), pd=_mInvPaidUsd(v); return `<div style="margin-top:14px;padding:10px;background:var(--gold-bg);border:1px solid var(--gold-line);border-radius:7px">
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--t2)"><span>부가세</span><span>없음 (수출)</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:14px;font-weight:700;color:var(--gold-lt);border-top:1px solid var(--gold-line);margin-top:6px;padding-top:6px"><span>TOTAL (USD)</span><span>${_mUsd(t)}</span></div>
+      <div style="display:flex;justify-content:space-between;font-size:11px;color:var(--t3);margin-top:3px"><span>원화 환산 (환율 ${(+_rate||0).toLocaleString(undefined,{maximumFractionDigits:2})})</span><span>≈ ₩${(+v.total||0).toLocaleString()}</span></div>
+      ${pd>0 ? `<div style="display:flex;justify-content:space-between;font-size:12px;color:var(--t2);margin-top:6px"><span>입금</span><span>${_mUsd(pd)}</span></div><div style="display:flex;justify-content:space-between;font-size:12px;font-weight:700;color:${t-pd>0.004?'var(--red)':'var(--grn)'}"><span>잔액</span><span>${_mUsd(Math.max(0,_mR2(t-pd)))}</span></div>` : ''}
+    </div>`; })() : `<div style="margin-top:14px;padding:10px;background:var(--gold-bg);border:1px solid var(--gold-line);border-radius:7px">
       <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--t2)"><span>공급가액</span><span>₩${(+v.supplyAmt||0).toLocaleString()}</span></div>
       <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--t2)"><span>부가세 (10%)</span><span>₩${(+v.tax||0).toLocaleString()}</span></div>
       <div style="display:flex;justify-content:space-between;font-size:14px;font-weight:700;color:var(--gold-lt);border-top:1px solid var(--gold-line);margin-top:6px;padding-top:6px"><span>합계</span><span>₩${(+v.total||0).toLocaleString()}</span></div>
-    </div>
+    </div>`}
   `;
-  openModal('🧾 거래명세서 — '+escapeHtml(v.vendor||''), body);
+  openModal((_usd?'🌏 커머셜 인보이스':'🧾 거래명세서')+' — '+escapeHtml(v.vendor||''), body);
 }
 
 </script>
@@ -7683,7 +7717,7 @@ async function deleteAs(asId){
 // ════════════════════════════════════════════
 // 새 버전 배포 시 이 숫자만 올리면 → 기존 사용자 자동 캐시 클리어 + 새로고침
 // ⚠️ 배포 시마다 반드시 이 번호를 올려야 모바일 캐시가 자동으로 비워집니다 (YYYY-MM-DD-NN)
-const APP_VERSION = '2026-12-03-19';
+const APP_VERSION = '2026-12-03-20';
 
 async function checkAppVersion(){
   const savedVer = localStorage.getItem('ek_app_version');
