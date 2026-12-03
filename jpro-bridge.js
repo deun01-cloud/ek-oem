@@ -614,17 +614,19 @@
   function paint(){
     if (!ok()) return;
     var list = reqs(), btn = document.getElementById('jproQuoteBtn');
-    if (!list.length){ if (btn) btn.remove(); close(); return; }
-    var fresh = list.filter(function(s){ return !quoteOf(s); }).length;
-    var draft = list.filter(function(s){ return quoteOf(s) && !sentOf(s); }).length;
-    var sent = list.length - fresh - draft;
+    // [2026-12-03] 회신 여부는 패널·영업 탭과 같은 기준(메모의 EK견적:: 줄)으로 — 예전엔 연결 견적서를 못 찾으면 회신한 건도 '새 요청'으로 셌음.
+    //   버튼은 새 요청 알림용 → 처리할 것(새 요청·회신 전)이 없으면 숨김. 회신한 건은 영업 > 💰 견적 요청 탭 '회신함'에서 봄.
+    var sent = list.filter(function(s){ return !!sentOf(s); }).length;
+    var draft = list.filter(function(s){ return !sentOf(s) && quoteOf(s); }).length;
+    var fresh = list.length - sent - draft;
+    if (!fresh && !draft){ if (btn) btn.remove(); close(); return; }
     if (!btn){
       btn = document.createElement('button'); btn.id = 'jproQuoteBtn'; btn.type = 'button';
       btn.style.cssText = 'position:fixed;left:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:9000;border:0;border-radius:999px;padding:10px 16px;font-weight:700;font-size:13px;cursor:pointer;background:#b7791f;color:#fff;box-shadow:0 4px 14px rgba(0,0,0,.18)';
       btn.addEventListener('click', function(){ st.open ? close() : open(); });
       document.body.appendChild(btn);
     }
-    btn.textContent = '💰 견적 요청' + (fresh ? ' ' + fresh : '') + (draft ? ' · 회신 전 ' + draft : '') + (!fresh && !draft && sent ? ' · 회신함 ' + sent : '');
+    btn.textContent = '💰 견적 요청' + (fresh ? ' ' + fresh : '') + (draft ? ' · 회신 전 ' + draft : '');
     btn.title = '새 요청 ' + fresh + ' · 견적서 작성(회신 전) ' + draft + ' · 고객에게 회신함 ' + sent;
     place(btn);
     if (st.open) open();
