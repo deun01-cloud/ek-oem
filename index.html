@@ -23802,8 +23802,21 @@ ${lines.join('\n')}${truncated}
 // 재고 변동 기록 + DB 업데이트
 // args: {productId, delta, type, refId, refLabel, note}
 function applyStockChange({productId, delta, type, refId, refLabel, note}){
-  const p=productDB.find(x=>x.id==productId);
-  if(!p) return false;
+  // 🛡 2026-12-04: 제품 ID가 비어 있으면(undefined==undefined) 엉뚱한 첫 제품에 재고가 붙던 문제 차단.
+  //    ID가 없거나 같은 ID 제품이 2개 이상이면 재고를 반영하지 않고 알린다.
+  const _pidStr=(productId===undefined||productId===null)?'':String(productId).trim();
+  if(!_pidStr || _pidStr==='undefined' || _pidStr==='null'){
+    console.warn('[재고] 제품 ID 없음 → 반영 안 함', {type, refLabel, note});
+    try{ if(typeof showToast==='function') showToast('⚠ 재고 반영 안 됨: 제품 ID가 없어요. 새로고침 후 다시 해 주세요 ('+(refLabel||'')+')','var(--red)',4000); }catch(e){}
+    return false;
+  }
+  const _hits=productDB.filter(x=>x && x.id!==undefined && x.id!==null && String(x.id)===_pidStr);
+  if(_hits.length!==1){
+    if(_hits.length>1) console.warn('[재고] 같은 ID 제품 '+_hits.length+'개 → 반영 안 함', _pidStr, _hits.map(x=>x.code));
+    if(_hits.length>1){ try{ if(typeof showToast==='function') showToast('⚠ 재고 반영 안 됨: 같은 ID 제품이 여러 개예요 ('+_hits.map(x=>x.code||x.name).join(', ')+')','var(--red)',5000); }catch(e){} }
+    return false;
+  }
+  const p=_hits[0];
   const prevStock=+p.stock||0;
   const newStock=prevStock+delta;
   p.stock=newStock;
