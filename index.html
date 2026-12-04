@@ -2528,6 +2528,7 @@ window.addEventListener('message', function(ev){
         <option value="제작중">제작중</option>
         <option value="확정">완료</option>
         <option value="취소">취소</option>
+        <option value="재작업" id="s_statusRework">재작업 (저장하면 이름 N차 · 새 품번 · 의뢰로)</option>
       </select>
       <label style="display:flex;align-items:center;gap:6px;margin-top:6px;font-size:11.5px;color:var(--t2);cursor:pointer" title="고객사 모르게 내부적으로 다시 만드는 샘플 — 체크하면 고객사 J-PRO 화면에 보이지 않음"><input type="checkbox" id="s_noJpro" style="width:auto;margin:0"> 🔒 JPRO 비공개 <span style="color:var(--t3)">(고객사에 안 보임)</span></label>
     </div>
@@ -29915,6 +29916,11 @@ function generateItemCode(s){
   });
 }
 
+// 재작업 차수 (DW 2026-12-04): '반지' → '반지 2차', '반지 2차' → '반지 3차'
+function _smpNextRoundName(name){
+  const s = String(name||'').trim(), m = s.match(/^(.*?)\s*(\d+)\s*차\s*$/);
+  return m ? (m[1] + ' ' + (Number(m[2]) + 1) + '차') : (s + ' 2차');
+}
 // 샘플 저장 시 품번이 비어 있으면 자동 생성 (DW 2026-11-17) — 업체·유형이 있어야 만듦, 취소 건 제외
 function _smpAutoItemNo(o){
   if(!o || String(o.itemNo||'').trim() || o.status==='취소') return;
@@ -34024,6 +34030,7 @@ function openSmpModal(idOrNull){
   }
   sv('s_aiParsed', (s&&s.aiParsed)?'1':'0');
   sv('s_status',s?(normSmpStatus(s.status)||'의뢰'):'의뢰');
+  { const _rw=document.getElementById('s_statusRework'); if(_rw) _rw.hidden=_rw.disabled=!s; }   // 재작업은 이미 있는 샘플만
   { const _nj=document.getElementById('s_noJpro'); if(_nj) _nj.checked=!!(s&&s.noJpro); }   // JPRO 비공개 (DW 2026-11-19)
   // 납기일 변경 이력 표시
   const dueHistEl=document.getElementById('s_dueHistArea');
@@ -35152,6 +35159,16 @@ function saveSmp(){
     devCost:+gv('s_devCost')||0, unitPrice:+gv('s_unitPrice')||0, costPrice:+gv('s_costPrice')||0,
     invNo:gv('s_invNo'), itemCode:gv('s_invNo')
   };
+  // 🔁 재작업 (DW 2026-12-04): 이름 끝에 다음 차수(2차→3차…), 기존 품번 지우고 새 품번, 상태는 의뢰로. 이전 차수 품번·제품은 그대로 남음
+  const _rework = !!id && obj.status === '재작업';
+  if(_rework){
+    obj.name = _smpNextRoundName(obj.name);
+    obj.itemNo = '';
+    obj.status = '의뢰';
+    if(String(obj.manager||'').trim() && String(obj.type||'').trim()){
+      try{ obj.itemNo = generateItemCode(obj); }catch(e){ console.warn('[재작업 품번 생성 실패]', e); }   // 같은 이름 제품 품번을 다시 쓰지 않고 항상 새 순번
+    }
+  }
   _smpAutoItemNo(obj);   // 품번 자동 생성
   const doSaveSmp = async (uploadedImgs, uploadedSrc, uploadedCad) => {
     const finalObj = {
@@ -35165,6 +35182,7 @@ function saveSmp(){
       if(i>=0){
         // 납기일(due) 변경 이력 기록
         const prev=samples[i]; window._smpPrevForProd = prev ? JSON.parse(JSON.stringify(prev)) : null;
+        if(_rework) window._smpPrevForProd = null;   // 재작업: 이전 차수 제품과 비교하지 않음 → 새 품번으로 제품DB 새로 등록
         if(prev && prev.due && finalObj.due && prev.due !== finalObj.due){
           const dueHistory = Array.isArray(prev.dueHistory) ? [...prev.dueHistory] : [];
           dueHistory.push({from: prev.due, to: finalObj.due, changedAt: now});
@@ -35191,6 +35209,7 @@ function saveSmp(){
     }
     save();closeMAfterSave('mSmp');renderTab();updateBadges();
     _releaseSmpLock();
+    if(_rework){ try{ showToast('🔁 재작업: '+finalObj.name+(finalObj.itemNo?' · 새 품번 '+finalObj.itemNo:' · 품번은 업체·유형을 넣으면 생성')+' · 상태 의뢰','var(--blu)',5000); }catch(_){} }
     if(!id){
       showRegToast(finalObj.name,'sample');
     } else {
