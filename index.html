@@ -38535,7 +38535,7 @@ function renderSalesTab(){
     <button class="sl-subtab ${_salesSubTab==='quotereq'?'on':''}" data-sub="quotereq" onclick="setSalesSubTab('quotereq')" title="고객사가 J-PRO 「견적 요청」으로 보낸 건">💰 견적 요청${(function(){ try{ const n=samples.filter(s=>isJproQuoteReq(s)&&!/^EK견적::/m.test(String(s.desc||''))).length; /* [2026-12-03] 회신한 건 제외 */ return n?` <span style="background:#b7791f;color:#fff;border-radius:999px;padding:0 6px;font-size:10.5px;margin-left:2px">${n}</span>`:''; }catch(e){ return ''; } })()}</button>
     <button class="sl-subtab ${_salesSubTab==='clients'?'on':''}" data-sub="clients" onclick="setSalesSubTab('clients')">🏢 고객사</button>
     <button class="sl-subtab ${_salesSubTab==='factories'?'on':''}" data-sub="factories" onclick="setSalesSubTab('factories')">🏭 공장</button>
-    <button class="sl-subtab ${_salesSubTab==='salestool'?'on':''}" data-sub="salestool" onclick="setSalesSubTab('salestool')">📁 영업 자료</button>
+    <button class="sl-subtab ${_salesSubTab==='salestool'?'on':''}" data-sub="salestool" onclick="setSalesSubTab('salestool')">📁 회사 문서</button>
   </div>
   <div id="slTabContent"></div>`;
 
@@ -38548,7 +38548,7 @@ function setSalesSubTab(tab){
   // update tab buttons
   document.querySelectorAll('.sl-subtab').forEach(b=>{
     if(b.dataset.sub){ b.classList.toggle('on', b.dataset.sub===tab); return; }   // [2026-12-02] '견적'·'견적 요청' 글자가 겹쳐서 data-sub로 구분
-    const label = {quotes:'견적',clients:'고객사',factories:'공장',salestool:'영업 자료'}[tab];
+    const label = {quotes:'견적',clients:'고객사',factories:'공장',salestool:'회사 문서'}[tab];
     b.classList.toggle('on', label && b.textContent.includes(label));
   });
   renderSalesSubTab();
@@ -39401,7 +39401,9 @@ function vMonthly(c){
 //    카테고리는 '기간' 필드에 저장(파일 DB 재사용).
 // ══════════════════════════════════════════════
 var SALESTOOL_FILES_DB = '047843c7d461464babb69c13a98a4dc2';  // 파일 보관 DB (경영지원 자료실과 공용)
-var SALESTOOL_CATS = ['회사소개서','사업자등록증','카탈로그','포트폴리오','단가표','인증서','기타'];
+var SALESTOOL_CATS = ['회사소개서','카탈로그','포트폴리오','사업자·인증 서류','단가표','공장 양식','기타'];
+// [2026-12-08] '영업 자료실' → '회사 문서'. 예전 분류 이름은 새 분류로 읽음
+var SALESTOOL_CAT_ALIAS = {'사업자등록증':'사업자·인증 서류','인증서':'사업자·인증 서류'};
 var _salesToolFiles = [];
 var _salesToolLoaded = false;
 var _salesToolCat = 'all';
@@ -39440,8 +39442,8 @@ async function _stR2Upload(file){
 function _vSalesFiles(c){
   c.innerHTML = `
   <div class="card" style="margin-bottom:14px">
-    <div class="card-h"><div class="card-h-t">📁 영업 자료실</div>
-      <div style="font-size:11.5px;color:var(--t3);margin-left:10px">회사소개서·사업자등록증 등 영업에 쓰는 자료를 게시판처럼 모아 보관하세요</div>
+    <div class="card-h"><div class="card-h-t">📁 회사 문서</div>
+      <div style="font-size:11.5px;color:var(--t3);margin-left:10px">회사소개서·카탈로그·사업자 서류·공장 양식 등 밖으로 보내는 회사 문서를 분류별로 모아 보관하세요</div>
     </div>
     <div class="st-upzone" id="st-upzone">
       <div class="st-upzone-inner">
@@ -39544,6 +39546,7 @@ async function loadSalesTools(force){
           if(typeName!=='영업자료') return;
           var nm=(pr['이름']&&pr['이름'].title&&pr['이름'].title[0]&&pr['이름'].title[0].plain_text)||'파일';
           var cat=(pr['기간']&&pr['기간'].rich_text&&pr['기간'].rich_text[0]&&pr['기간'].rich_text[0].plain_text)||'기타';
+          if(SALESTOOL_CAT_ALIAS[cat]) cat=SALESTOOL_CAT_ALIAS[cat];
           var up=(pr['업로드일시']&&pr['업로드일시'].rich_text&&pr['업로드일시'].rich_text[0]&&pr['업로드일시'].rich_text[0].plain_text)||'';
           var url='';
           if(pr['파일']&&pr['파일'].files&&pr['파일'].files[0]){ var ff=pr['파일'].files[0]; url=(ff.external&&ff.external.url)||(ff.file&&ff.file.url)||''; }
